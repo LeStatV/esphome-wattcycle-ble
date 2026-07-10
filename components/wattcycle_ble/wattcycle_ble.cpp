@@ -189,9 +189,11 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		ESP_LOGD(TAG, "READ_CHAR handle=0x%04X len=%d",
 		         static_cast<unsigned>(param->read.handle), param->read.value_len);
 
-		ESP_LOGD(TAG, "READ data: %s",
-		         this->hex_dump_(param->read.value, param->read.value_len).c_str());
-
+		if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
+			ESP_LOGD(TAG, "READ data: %s",
+					 this->hex_dump_(param->read.value, param->read.value_len).c_str());
+		}
+		
 		this->handle_rx_bytes_(param->read.value, param->read.value_len);
 		break;
 	}
@@ -234,8 +236,11 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		ESP_LOGD(TAG, "NOTIFY received: handle=0x%04X expected=0x%04X len=%d",
 		         static_cast<unsigned>(param->notify.handle),
 		         static_cast<unsigned>(this->notify_handle_), param->notify.value_len);
-		ESP_LOGD(TAG, "NOTIFY data: %s",
-		         this->hex_dump_(param->notify.value, param->notify.value_len).c_str());
+				 
+		if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
+			ESP_LOGD(TAG, "NOTIFY data: %s",
+					 this->hex_dump_(param->notify.value, param->notify.value_len).c_str());
+		}
 
 		this->handle_rx_bytes_(param->notify.value, param->notify.value_len);
 		break;
