@@ -150,13 +150,24 @@ They exist only if you add them:
 | Charge and discharge switch commands | Match the ones recorded from the WattCycle app on a 12 V 314 Ah pack. Not tried on a 48 V pack |
 | Voltage, current and temperature limits | Read from a 48 V rack pack, where the pack voltage limits match WattCycle's published ones, and decoded correctly from one 12 V 314 Ah pack |
 | `discharge_current_limit_2` | Position inferred from the items around it |
-| `balance_start_voltage`, `balance_start_diff_mv` | On a 12 V pack they read 3.40 V and 30 mV, which are WattCycle's stated balancing conditions for it. On the 48 V rack pack they read 3.45 V and 19 mV, and the battery gives 19 mV as the lowest value too, like the app. That pack also balances at 7 to 9 mV, and its display allows 5 to 50 mV, so its active balancer probably follows a setting of its own |
+| `balance_start_voltage`, `balance_start_diff_mv` | On a 12 V pack they read 3.40 V and 30 mV, which are WattCycle's stated balancing conditions for it. On the 48 V rack pack they read 3.45 V and 19 mV, and the battery gives 19 mV as the lowest value too, like the app. That is not the setting of its [active balancer](#packs-with-an-active-balancer) |
 | `balancing`, `balancing_cells`, `cells_balancing` | Layout from the app. On the 48 V rack pack, with its active balancer, two cells are on at a time, usually a high one and a low one, and they change every few seconds. On a 12 V pack they stayed off, although its board warmed up as if it was balancing |
 | `balance_current`, health and history | Layout from the app. No recorded reply contains them: every published one stops at SOC, and so does the 48 V rack pack in both request forms. The component asks once per connection with the newer request form and uses it if the battery answers |
 | Protections and warnings | Layout from the app. A cell overvoltage has been seen on a real pack, the others not |
 | Faults | Sources disagree on the order. This uses the order that a component for the TDT-1001 and the current app agree on |
 
 A limit whose value or range makes no sense stays unknown, because the firmware then uses another layout.
+
+# Packs with an active balancer
+
+Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_10016SW11L0829`:
+
+- **Works over Bluetooth:** which cells are balancing.
+- **Not sent:** the balancing current and the state of health. The live reply has 60 bytes and ends at SOC, in both request forms. The battery's own display does show the current.
+- **A separate setting:** the display had "Opening Voltage Difference On" at 10 mV while `balance_start_diff_mv` read 19 mV. So `balance_start_diff_mv` doesn't show what the active balancer uses.
+- **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2.
+
+This component doesn't write to registers 509 to 512. Their format isn't published, and there is no known way to check what the BMS did with a value.
 
 # First test
 
@@ -169,7 +180,7 @@ These lines contain no serial number. The `Product serial` line does, so leave t
 
 # Left out on purpose
 
-- Changing protection limits or balancing settings, factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
+- Changing protection limits or balancing settings ([why](#packs-with-an-active-balancer)), factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
 - Two time values in the health block (time until sleep, emergency time) and the heater, because their meaning is unclear.
 
 # Development
