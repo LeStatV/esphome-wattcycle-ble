@@ -72,6 +72,10 @@ public:
 	void set_availability_timeout(uint32_t timeout) {
 		this->availability_timeout_ = timeout;
 	}
+	/// Logs the raw replies of the known registers once, as warnings so that any log level shows them.
+	void set_diagnostics(bool diagnostics) {
+		this->diagnostics_ = diagnostics;
+	}
 	/// 0 picks the scale from the firmware version.
 	void set_capacity_scale(float scale) {
 		this->capacity_scale_ = scale;
@@ -270,12 +274,14 @@ protected:
 		bool write{false};
 		bool value{false};
 		bool extended{false};
+		bool diagnostic{false};
 		uint8_t attempts{0};
 	};
 	std::deque<Request> queue_;
 	std::optional<Request> active_;
 	uint32_t request_time_{0};
 	uint8_t failed_polls_{0};
+	bool diagnostics_{false};
 	uint8_t product_tries_{0};
 
 	// Learned from the battery, and kept across reconnects.
@@ -301,6 +307,7 @@ protected:
 	void authenticate_();
 	void reset_connection_();
 	void start_poll_(uint32_t now);
+	void start_diagnostics_();
 	void send_request_(uint32_t now);
 	void handle_timeout_();
 	void finish_request_();
@@ -314,6 +321,7 @@ protected:
 	void clear_analog_();
 	void clear_status_();
 	void start_switch_check_(uint16_t reg);
+	void drop_unconfirmed_(uint32_t now);
 	bool wants_status_() const;
 	bool wants_extension_() const;
 	bool wants_limits_(LimitId first, LimitId last) const;

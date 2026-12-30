@@ -4,7 +4,7 @@ WattCycle BLE BMS implementation for ESPHome.
 This is a fork of [frabnet/esphome-wattcycle-ble](https://github.com/frabnet/esphome-wattcycle-ble) by Frab, who wrote the component. It adds balancing, protections, configured limits, charge and discharge switches, and handling for more firmware versions. YAML written for the original keeps working.
 
 Tested with (original): ESPHome 2026.4.3, ESP32 WT32-ETH01, WattCycle 12V 100Ah Deep Cycle Trolling Motor Battery.\
-The additions of this fork compile with ESPHome 2026.12.3 and decode replies that other projects recorded from real batteries, 16-cell packs included. **They have not run against a battery yet.** See [What is confirmed](#what-is-confirmed).
+Tested with (this fork): ESPHome 2026.12.2, SMLIGHT SLZB-MR4U, WattCycle 48V 100Ah rack battery with a TDT 1001 BMS (firmware `1001_10016SW11L0829`). Live readings, status and limits come through. The balancing readings are still being checked. See [What is confirmed](#what-is-confirmed).
 
 It should work with WattCycle Bluetooth batteries that have a TDT BMS (Bluetooth service `FFF0`). WattCycle also sells packs with JBD and JK boards, and those speak another protocol.
 
@@ -121,6 +121,7 @@ wattcycle_ble:
 | `poll_offset` | `0s` | Extra delay before the first read, to stagger several batteries |
 | `settings_interval` | `1h` | How often the configured limits are read. They are also read after each connection |
 | `availability_timeout` | three updates, at least `60s` | Readings turn unknown after this long without a reply. `0s` keeps the last value, as the original did |
+| `diagnostics` | `false` | Logs the raw replies once after start-up, as warnings, so you don't need to raise the log level. They contain no serial number |
 | `capacity_scale` | `auto` | `auto` follows the firmware version. Set `0.1` or `1` if capacities are wrong by a factor of ten |
 
 # Charge and discharge switches
@@ -145,12 +146,12 @@ They exist only if you add them:
 
 | Reading | Source |
 |---|---|
-| Live readings, `battery_mode`, MOSFET states | Decoded correctly from recorded replies of 4-cell and 16-cell packs, with firmware 0.x and 1.x |
+| Live readings, `battery_mode`, MOSFET states | Read from a 48 V rack pack, and decoded correctly from recorded replies of other 4-cell and 16-cell packs, with firmware 0.x and 1.x |
 | Charge and discharge switch commands | Match the ones recorded from the WattCycle app on a 12 V 314 Ah pack. Not tried on a 48 V pack |
-| Voltage, current and temperature limits | Decoded correctly from one 12 V 314 Ah pack. The layout on a 48 V pack is unconfirmed |
+| Voltage, current and temperature limits | Read from a 48 V rack pack, where the pack voltage limits match WattCycle's published ones, and decoded correctly from one 12 V 314 Ah pack |
 | `discharge_current_limit_2` | Position inferred from the items around it |
-| `balance_start_voltage`, `balance_start_diff_mv` | Position inferred. On that 12 V pack they read 3.40 V and 30 mV, which are WattCycle's stated balancing conditions for it. A pack with active balancing may keep its own start values elsewhere |
-| `balancing`, `balancing_cells`, `cells_balancing` | Layout from the app. Nobody has published a reply with a cell balancing. On that 12 V pack they stayed off, although its board warmed up as if it was balancing |
+| `balance_start_voltage`, `balance_start_diff_mv` | Position inferred. On that 12 V pack they read 3.40 V and 30 mV, which are WattCycle's stated balancing conditions for it. On the 48 V rack pack they read 3.45 V and 19 mV. Its display allows a difference of 5 to 50 mV, but nobody has checked yet that a change there shows up here |
+| `balancing`, `balancing_cells`, `cells_balancing` | Layout from the app. Nobody has published a reply with a cell balancing, and the flags may not cover an active balancer. On that 12 V pack they stayed off, although its board warmed up as if it was balancing |
 | `balance_current`, health and history | Layout from the app. No recorded reply contains them: every published one stops at SOC. The component asks once per connection with the newer request form and uses it if the battery answers |
 | Protections and warnings | Layout from the app. A cell overvoltage has been seen on a real pack, the others not |
 | Faults | Sources disagree on the order. This uses the order that a component for the TDT-1001 and the current app agree on |
@@ -161,11 +162,8 @@ A limit whose value or range makes no sense stays unknown, because the firmware 
 
 1. Flash `demo-48v.yaml` or your own YAML with the entities you want. Leave the two switches out for now.
 2. Compare voltage, current, SOC, cell voltages and the limits with the WattCycle app. Close the app again, or the ESP32 can't connect.
-3. Keep `logger` at `level: DEBUG`, and copy these log lines after a connection:
-   - `Product model/fw`
-   - `Extended readings`
-   - `RX register 0x008C`, `0x008D`, `0x0032`, `0x0046` and `0x0001`
-4. Copy the `0x008C` and `0x008D` lines once more near full charge, with the highest cell above 3.45 V and current still flowing. That is when balancing should show.
+3. Add `diagnostics: true` under `- ble_client_id:`, flash, and copy every log line that starts with `Diagnostics:` and the numbered lines below it. They come within about half a minute after the connection.
+4. Restart the ESP32 and copy them once more while the battery balances, near full charge.
 
 These lines contain no serial number. The `Product serial` line does, so leave that one out when you share a log.
 

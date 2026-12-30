@@ -57,6 +57,7 @@ CONF_HARDWARE_VERSION = "hardware_version"
 CONF_SETTINGS_INTERVAL = "settings_interval"
 CONF_AVAILABILITY_TIMEOUT = "availability_timeout"
 CONF_CAPACITY_SCALE = "capacity_scale"
+CONF_DIAGNOSTICS = "diagnostics"
 CONF_SOH = "soh"
 CONF_CUMULATIVE_CAPACITY = "cumulative_ah"
 CONF_REMAINING_TIME = "remaining_time"
@@ -260,6 +261,7 @@ CONFIG_SCHEMA = cv.Schema(
             cv.Range(min=cv.TimePeriod(seconds=10)),
         ),
         cv.Optional(CONF_AVAILABILITY_TIMEOUT): cv.positive_time_period_milliseconds,
+        cv.Optional(CONF_DIAGNOSTICS, default=False): cv.boolean,
         cv.Optional(CONF_CAPACITY_SCALE, default="auto"): cv.Any(
             cv.one_of("auto", lower=True), cv.one_of(0.1, 1.0, float=True)
         ),
@@ -322,6 +324,8 @@ async def to_code(config):
     cg.add(var.set_poll_offset(config[CONF_POLL_OFFSET]))
     cg.add(var.set_settings_interval(config[CONF_SETTINGS_INTERVAL]))
     cg.add(var.set_availability_timeout(_availability_timeout(config)))
+    if config[CONF_DIAGNOSTICS]:
+        cg.add(var.set_diagnostics(True))
     if config[CONF_CAPACITY_SCALE] != "auto":
         cg.add(var.set_capacity_scale(config[CONF_CAPACITY_SCALE]))
 

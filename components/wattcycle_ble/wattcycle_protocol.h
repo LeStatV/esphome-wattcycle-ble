@@ -22,6 +22,7 @@ static const uint8_t FUNC_WRITE = 0x06;
 static const uint8_t FUNC_ERROR_FLAG = 0x80;
 
 static const uint16_t REG_TEMP_LIMITS = 0x0001;
+static const uint16_t REG_CONNECTION = 0x001E;
 static const uint16_t REG_CELL_SETTINGS = 0x0032;
 static const uint16_t REG_PROTECTION_LIMITS = 0x0046;
 static const uint16_t REG_CHARGE_SWITCH = 0x0082;
@@ -38,8 +39,8 @@ static const uint8_t MAX_TEMPERATURES = 32;
 uint16_t crc16(const uint8_t *data, size_t len);
 std::string to_hex(const uint8_t *data, size_t len);
 
-/// Read request. `extended` adds the info block that newer firmware needs
-/// before it sends the health and balancing fields of REG_ANALOG.
+/// Read request. `extended` uses the newer request form with an info block. Newer
+/// firmware may need it before it sends the health and balancing fields of REG_ANALOG.
 std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended = false);
 /// One-byte write, as used by the charge and discharge switches.
 std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value);

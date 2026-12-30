@@ -20,6 +20,7 @@ static const uint8_t MAX_FAILED_POLLS = 3;
 static const uint8_t MAX_PRODUCT_TRIES = 2;  // per connection
 static const uint32_t SWITCH_CHECK_INTERVAL = 500;
 static const uint32_t SWITCH_TIMEOUT = 6000;
+static const uint32_t CONFIRM_GRACE = 5000;
 static const uint32_t NEVER = UINT32_MAX;
 
 static void publish(sensor::Sensor *sensor, float value) {
@@ -159,6 +160,8 @@ void WattCycleBLE::loop() {
 		return;
 	}
 
+	this->drop_unconfirmed_(now);
+
 	// After a switch command, read the status until the MOSFET follows.
 	if (this->switch_pending_() && this->queue_.empty() && now - this->switch_check_time_ >= SWITCH_CHECK_INTERVAL) {
 		this->switch_check_time_ = now;
@@ -203,6 +206,30 @@ void WattCycleBLE::start_poll_(uint32_t now) {
 		if (this->wants_limits_(LIMIT_CELL_OVERVOLTAGE, LIMIT_DISCHARGE_CURRENT_2)) {
 			this->queue_.push_back({REG_PROTECTION_LIMITS});
 		}
+	}
+}
+
+void WattCycleBLE::start_diagnostics_() {
+	ESP_LOGW(TAG, "Diagnostics: raw replies follow, once");
+	for (bool extended : {false, true}) {
+		for (uint16_t reg : {REG_CONNECTION, REG_CELL_SETTINGS, REG_PROTECTION_LIMITS, REG_TEMP_LIMITS, REG_ANALOG,
+		                     REG_STATUS
+		                    }) {
+			Request request{reg};
+			request.extended = extended;
+			request.diagnostic = true;
+			this->queue_.push_back(request);
+		}
+	}
+}
+
+static void log_raw(const Frame &frame, bool extended) {
+	ESP_LOGW(TAG, "Diagnostics: register 0x%04X %s, function 0x%02X version %u, %zu bytes", frame.reg,
+	         extended ? "newer form" : "older form", frame.function, frame.version, frame.payload.size());
+	// Short lines, because the logger cuts long ones.
+	for (size_t pos = 0; pos < frame.payload.size(); pos += 32) {
+		size_t size = std::min<size_t>(32, frame.payload.size() - pos);
+		ESP_LOGW(TAG, "  %3zu: %s", pos, to_hex(frame.payload.data() + pos, size).c_str());
 	}
 }
 
@@ -399,6 +426,13 @@ void WattCycleBLE::handle_timeout_() {
 	Request request = *this->active_;
 	request.attempts++;
 
+	if (request.diagnostic) {
+		ESP_LOGW(TAG, "Diagnostics: register 0x%04X %s, no reply", request.reg,
+		         request.extended ? "newer form" : "older form");
+		this->finish_request_();
+		return;
+	}
+
 	// The first question about the extension is only a test, so ask it once.
 	bool testing = request.extended && this->extension_ == Extension::UNTESTED;
 	uint8_t attempts = testing ? 1 : REQUEST_ATTEMPTS;
@@ -463,6 +497,11 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 	if (!this->head_confirmed_) {
 		ESP_LOGD(TAG, "Battery answers to head 0x%02X", this->head_);
 		this->head_confirmed_ = true;
+	}
+	if (this->active_->diagnostic) {
+		log_raw(frame, this->active_->extended);
+		this->finish_request_();
+		return;
 	}
 	if (frame.is_error()) {
 		this->fail_request_("refused by the battery");
@@ -550,6 +589,11 @@ void WattCycleBLE::handle_analog_(const Frame &frame) {
 	publish(this->remaining_time_sensor_, data.remaining_minutes);
 	publish(this->protection_count_sensor_, data.protection_count);
 	publish(this->balance_current_sensor_, data.balance_current);
+
+	if (this->diagnostics_) {
+		this->diagnostics_ = false;
+		this->start_diagnostics_();
+	}
 
 	ESP_LOGD(TAG, "%zu cells %.3f-%.3fV (%.0fmV apart), %zu cell temperatures, %.2fV, %.1fA, SOC %d%%",
 	         data.cell_voltages.size(), *cells.first, *cells.second, spread, data.cell_temperatures.size(),
@@ -663,6 +707,16 @@ void WattCycleBLE::request_switch(uint16_t reg, bool state) {
 void WattCycleBLE::start_switch_check_(uint16_t reg) {
 	this->switch_check_time_ = millis();
 	this->switches_[reg == REG_CHARGE_SWITCH ? 0 : 1].deadline = millis() + SWITCH_TIMEOUT;
+}
+
+void WattCycleBLE::drop_unconfirmed_(uint32_t now) {
+	// The battery stopped answering, so stop asking and let the normal polls notice it.
+	for (auto &item : this->switches_) {
+		if (item.pending && int32_t(now - item.deadline) >= int32_t(CONFIRM_GRACE)) {
+			ESP_LOGW(TAG, "Switch command could not be confirmed");
+			item.pending = false;
+		}
+	}
 }
 
 void WattCycleBLE::check_availability_(uint32_t now) {

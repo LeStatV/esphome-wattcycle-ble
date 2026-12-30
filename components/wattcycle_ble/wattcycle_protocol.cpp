@@ -53,9 +53,12 @@ std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended) {
 		0x00, 0x00,
 	};
 	if (extended) {
-		// Block length 5, address 1, up to 32 cells and 32 temperatures.
-		static const uint8_t INFO[] = {0x00, 0x05, 0x01, 0x00, 0x20, 0x00, 0x20};
-		frame.insert(frame.end(), INFO, INFO + sizeof(INFO));
+		if (reg == REG_ANALOG || reg == REG_STATUS) {
+			// Block length 5, address 1, up to 32 cells and 32 temperatures.
+			frame.insert(frame.end(), {0x00, 0x05, 0x01, 0x00, 0x20, 0x00, 0x20});
+		} else {
+			frame.insert(frame.end(), {0x00, 0x00});  // an empty block
+		}
 	}
 	append_trailer(frame);
 	return frame;

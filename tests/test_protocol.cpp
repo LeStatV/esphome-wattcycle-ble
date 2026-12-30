@@ -122,6 +122,9 @@ static void test_requests() {
 	CHECK(extended.size() == 18);
 	CHECK_TEXT(to_hex(extended.data(), 15), "1E010103008C000000050100200020");
 	CHECK(extended.back() == FRAME_TAIL);
+	extended = build_read(HEAD_ALT, REG_CELL_SETTINGS, true);
+	CHECK(extended.size() == 13);
+	CHECK_TEXT(to_hex(extended.data(), 10), "1E010103003200000000");
 
 	Frame ack = one("7e000106008200005aef0d");  // [B] captured
 	CHECK(ack.function == FUNC_WRITE && ack.reg == REG_CHARGE_SWITCH && ack.payload.empty() && !ack.is_error());
