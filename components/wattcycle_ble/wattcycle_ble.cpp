@@ -1,6 +1,10 @@
 #include "wattcycle_ble.h"
 #include "esphome/core/log.h"
+#include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
+#include <algorithm>
+#include <cinttypes>
+#include <cmath>
 
 namespace espbt = esphome::esp32_ble_tracker;
 
@@ -8,56 +12,73 @@ namespace esphome {
 namespace wattcycle_ble {
 
 static const char *const TAG = "wattcycle_ble";
-static const size_t MAX_FRAME_LENGTH = 256;
 
-// Modbus CRC16 lookup tables
-static const uint8_t CRC_HI_TABLE[] = {
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40, 0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41,
-	0x00, 0xC1, 0x81, 0x40, 0x01, 0xC0, 0x80, 0x41, 0x01, 0xC0, 0x80, 0x41, 0x00, 0xC1, 0x81, 0x40
-};
+static const uint32_t REQUEST_TIMEOUT = 2000;
+static const uint32_t REQUEST_GAP = 50;
+static const uint8_t REQUEST_ATTEMPTS = 2;
+static const uint8_t MAX_FAILED_POLLS = 3;
+static const uint8_t MAX_PRODUCT_TRIES = 2;  // per connection
+static const uint32_t SWITCH_CHECK_INTERVAL = 500;
+static const uint32_t SWITCH_TIMEOUT = 6000;
+static const uint32_t NEVER = UINT32_MAX;
 
-static const uint8_t CRC_LO_TABLE[] = {
-	0x00, 0xC0, 0xC1, 0x01, 0xC3, 0x03, 0x02, 0xC2, 0xC6, 0x06, 0x07, 0xC7, 0x05, 0xC5, 0xC4, 0x04,
-	0xCC, 0x0C, 0x0D, 0xCD, 0x0F, 0xCF, 0xCE, 0x0E, 0x0A, 0xCA, 0xCB, 0x0B, 0xC9, 0x09, 0x08, 0xC8,
-	0xD8, 0x18, 0x19, 0xD9, 0x1B, 0xDB, 0xDA, 0x1A, 0x1E, 0xDE, 0xDF, 0x1F, 0xDD, 0x1D, 0x1C, 0xDC,
-	0x14, 0xD4, 0xD5, 0x15, 0xD7, 0x17, 0x16, 0xD6, 0xD2, 0x12, 0x13, 0xD3, 0x11, 0xD1, 0xD0, 0x10,
-	0xF0, 0x30, 0x31, 0xF1, 0x33, 0xF3, 0xF2, 0x32, 0x36, 0xF6, 0xF7, 0x37, 0xF5, 0x35, 0x34, 0xF4,
-	0x3C, 0xFC, 0xFD, 0x3D, 0xFF, 0x3F, 0x3E, 0xFE, 0xFA, 0x3A, 0x3B, 0xFB, 0x39, 0xF9, 0xF8, 0x38,
-	0x28, 0xE8, 0xE9, 0x29, 0xEB, 0x2B, 0x2A, 0xEA, 0xEE, 0x2E, 0x2F, 0xEF, 0x2D, 0xED, 0xEC, 0x2C,
-	0xE4, 0x24, 0x25, 0xE5, 0x27, 0xE7, 0xE6, 0x26, 0x22, 0xE2, 0xE3, 0x23, 0xE1, 0x21, 0x20, 0xE0,
-	0xA0, 0x60, 0x61, 0xA1, 0x63, 0xA3, 0xA2, 0x62, 0x66, 0xA6, 0xA7, 0x67, 0xA5, 0x65, 0x64, 0xA4,
-	0x6C, 0xAC, 0xAD, 0x6D, 0xAF, 0x6F, 0x6E, 0xAE, 0xAA, 0x6A, 0x6B, 0xAB, 0x69, 0xA9, 0xA8, 0x68,
-	0x78, 0xB8, 0xB9, 0x79, 0xBB, 0x7B, 0x7A, 0xBA, 0xBE, 0x7E, 0x7F, 0xBF, 0x7D, 0xBD, 0xBC, 0x7C,
-	0xB4, 0x74, 0x75, 0xB5, 0x77, 0xB7, 0xB6, 0x76, 0x72, 0xB2, 0xB3, 0x73, 0xB1, 0x71, 0x70, 0xB0,
-	0x50, 0x90, 0x91, 0x51, 0x93, 0x53, 0x52, 0x92, 0x96, 0x56, 0x57, 0x97, 0x55, 0x95, 0x94, 0x54,
-	0x9C, 0x5C, 0x5D, 0x9D, 0x5F, 0x9F, 0x9E, 0x5E, 0x5A, 0x9A, 0x9B, 0x5B, 0x99, 0x59, 0x58, 0x98,
-	0x88, 0x48, 0x49, 0x89, 0x4B, 0x8B, 0x8A, 0x4A, 0x4E, 0x8E, 0x8F, 0x4F, 0x8D, 0x4D, 0x4C, 0x8C,
-	0x44, 0x84, 0x85, 0x45, 0x87, 0x47, 0x46, 0x86, 0x82, 0x42, 0x43, 0x83, 0x41, 0x81, 0x80, 0x40
-};
+static void publish(sensor::Sensor *sensor, float value) {
+	if (sensor != nullptr) {
+		sensor->publish_state(value);
+	}
+}
+
+/// For values that some firmware doesn't send: those stay unknown.
+template<typename T> static void publish(sensor::Sensor *sensor, const std::optional<T> &value) {
+	if (sensor != nullptr && value.has_value()) {
+		sensor->publish_state(*value);
+	}
+}
+
+static void publish(text_sensor::TextSensor *sensor, const std::string &value) {
+	if (sensor != nullptr) {
+		sensor->publish_state(value);
+	}
+}
+
+static void publish(binary_sensor::BinarySensor *sensor, bool value) {
+	if (sensor != nullptr) {
+		sensor->publish_state(value);
+	}
+}
+
+static void invalidate(sensor::Sensor *sensor) {
+	if (sensor != nullptr && sensor->has_state()) {
+		sensor->publish_state(NAN);
+	}
+}
+
+static void invalidate(text_sensor::TextSensor *sensor) {
+	if (sensor != nullptr && sensor->has_state()) {
+		sensor->publish_state("unknown");
+	}
+}
+
+static void invalidate(binary_sensor::BinarySensor *sensor) {
+	if (sensor != nullptr) {
+		sensor->invalidate_state();
+	}
+}
+
+void WattCycleSwitch::write_state(bool state) {
+	this->parent_->request_switch(this->reg_, state);
+}
 
 void WattCycleBLE::setup() {
 	ESP_LOGCONFIG(TAG, "Setting up WattCycle BLE...");
-	this->rx_buffer_.reserve(256);
 }
 
 void WattCycleBLE::dump_config() {
 	ESP_LOGCONFIG(TAG, "WattCycle BLE:");
-	ESP_LOGCONFIG(TAG, "  Update interval: %us", this->update_interval_ / 1000);
-	ESP_LOGCONFIG(TAG, "  Poll offset: %ums", this->poll_offset_);
+	ESP_LOGCONFIG(TAG, "  Update interval: %" PRIu32 "s", this->update_interval_ / 1000);
+	ESP_LOGCONFIG(TAG, "  Poll offset: %" PRIu32 "ms", this->poll_offset_);
+	ESP_LOGCONFIG(TAG, "  Settings interval: %" PRIu32 "s", this->settings_interval_ / 1000);
+	ESP_LOGCONFIG(TAG, "  Availability timeout: %" PRIu32 "s", this->availability_timeout_ / 1000);
 	LOG_SENSOR("  ", "Battery Voltage", this->battery_voltage_sensor_);
 	LOG_SENSOR("  ", "Battery Current", this->battery_current_sensor_);
 	LOG_SENSOR("  ", "Battery Power", this->battery_power_sensor_);
@@ -74,9 +95,33 @@ void WattCycleBLE::dump_config() {
 	LOG_TEXT_SENSOR("  ", "Model/Firmware", this->model_or_fw_text_sensor_);
 	LOG_TEXT_SENSOR("  ", "Manufacturer", this->manufacturer_text_sensor_);
 	LOG_TEXT_SENSOR("  ", "Serial", this->serial_text_sensor_);
+	LOG_TEXT_SENSOR("  ", "Hardware Version", this->hardware_version_text_sensor_);
+	LOG_SENSOR("  ", "State of Health", this->soh_sensor_);
+	LOG_SENSOR("  ", "Cumulative Capacity", this->cumulative_capacity_sensor_);
+	LOG_SENSOR("  ", "Remaining Time", this->remaining_time_sensor_);
+	LOG_SENSOR("  ", "Protection Count", this->protection_count_sensor_);
+	LOG_SENSOR("  ", "Balance Current", this->balance_current_sensor_);
+	for (auto *sensor : this->limit_sensors_) {
+		LOG_SENSOR("  ", "Limit", sensor);
+	}
+	LOG_TEXT_SENSOR("  ", "Battery Mode", this->battery_mode_text_sensor_);
+	LOG_TEXT_SENSOR("  ", "Protections", this->protections_text_sensor_);
+	LOG_TEXT_SENSOR("  ", "Warnings", this->warnings_text_sensor_);
+	LOG_TEXT_SENSOR("  ", "Faults", this->faults_text_sensor_);
+	LOG_TEXT_SENSOR("  ", "Balancing Cells", this->balancing_cells_text_sensor_);
+	LOG_BINARY_SENSOR("  ", "Balancing", this->balancing_binary_sensor_);
+	ESP_LOGCONFIG(TAG, "  Cell balancing sensors: %zu", this->cell_balancing_binary_sensors_.size());
+	LOG_BINARY_SENSOR("  ", "Problem", this->problem_binary_sensor_);
+	LOG_BINARY_SENSOR("  ", "Warning", this->warning_binary_sensor_);
+	LOG_BINARY_SENSOR("  ", "Charge MOSFET", this->charge_mosfet_binary_sensor_);
+	LOG_BINARY_SENSOR("  ", "Discharge MOSFET", this->discharge_mosfet_binary_sensor_);
+	LOG_SWITCH("  ", "Charge Switch", this->switches_[0].entity);
+	LOG_SWITCH("  ", "Discharge Switch", this->switches_[1].entity);
 }
 
 void WattCycleBLE::loop() {
+	this->check_availability_(millis());
+
 	// Wait briefly after CCCD setup before writing the auth key.
 	if (this->auth_pending_) {
 		if (millis() - this->auth_pending_since_ >= 200) {
@@ -96,8 +141,7 @@ void WattCycleBLE::loop() {
 		    : 300 + this->poll_offset_;
 		if (millis() - this->post_auth_pending_since_ >= post_auth_delay) {
 			this->post_auth_pending_ = false;
-			this->last_poll_ = millis();
-			this->send_read_command_(this->product_read_ ? DP_ANALOG : DP_PRODUCT);
+			this->poll_due_ = true;
 		}
 		return;
 	}
@@ -108,12 +152,81 @@ void WattCycleBLE::loop() {
 	}
 
 	uint32_t now = millis();
-	if (now - this->last_poll_ < this->update_interval_) {
+	if (this->active_.has_value()) {
+		if (now - this->request_time_ >= REQUEST_TIMEOUT) {
+			this->handle_timeout_();
+		}
 		return;
 	}
 
+	// After a switch command, read the status until the MOSFET follows.
+	if (this->switch_pending_() && this->queue_.empty() && now - this->switch_check_time_ >= SWITCH_CHECK_INTERVAL) {
+		this->switch_check_time_ = now;
+		this->queue_.push_back({REG_STATUS});
+	}
+
+	bool interval_passed = this->update_interval_ != NEVER && now - this->last_poll_ >= this->update_interval_;
+	if (this->queue_.empty() && (this->poll_due_ || interval_passed)) {
+		this->start_poll_(now);
+	}
+
+	if (!this->queue_.empty() && now - this->request_time_ >= REQUEST_GAP) {
+		this->send_request_(now);
+	}
+}
+
+void WattCycleBLE::start_poll_(uint32_t now) {
+	this->poll_due_ = false;
 	this->last_poll_ = now;
-	this->send_read_command_(DP_ANALOG);
+
+	// The product reply holds the firmware version, which decides how capacities are read.
+	if (!this->product_read_ && this->product_tries_ < MAX_PRODUCT_TRIES) {
+		this->product_tries_++;
+		this->queue_.push_back({REG_PRODUCT});
+	}
+	Request analog{REG_ANALOG};
+	analog.extended = this->extension_ == Extension::AVAILABLE;
+	this->queue_.push_back(analog);
+	if (this->wants_status_()) {
+		this->queue_.push_back({REG_STATUS});
+	}
+
+	if (this->settings_due_ || now - this->last_settings_ >= this->settings_interval_) {
+		this->settings_due_ = false;
+		this->last_settings_ = now;
+		if (this->wants_limits_(LIMIT_CHARGE_HIGH_TEMP, LIMIT_MOS_HIGH_TEMP_RECOVERY)) {
+			this->queue_.push_back({REG_TEMP_LIMITS});
+		}
+		if (this->wants_limits_(LIMIT_BALANCE_START_VOLTAGE, LIMIT_SLEEP_TIMEOUT)) {
+			this->queue_.push_back({REG_CELL_SETTINGS});
+		}
+		if (this->wants_limits_(LIMIT_CELL_OVERVOLTAGE, LIMIT_DISCHARGE_CURRENT_2)) {
+			this->queue_.push_back({REG_PROTECTION_LIMITS});
+		}
+	}
+}
+
+void WattCycleBLE::reset_connection_() {
+	// product_read_ and head_ are NOT reset here: they describe the battery, so
+	// they stay valid across reconnects.
+	if (this->extension_ == Extension::MISSING) {
+		this->extension_ = Extension::UNTESTED;  // the test may have failed because of a bad link
+	}
+	this->product_tries_ = 0;
+	this->authenticated_ = false;
+	this->auth_sent_ = false;
+	this->auth_pending_ = false;
+	this->post_auth_pending_ = false;
+	this->poll_due_ = false;
+	this->settings_due_ = true;
+	this->failed_polls_ = 0;
+	this->active_.reset();
+	this->assembler_.reset();
+	// A switch command must never be sent late, after a reconnect.
+	this->queue_.clear();
+	for (auto &item : this->switches_) {
+		item.pending = false;
+	}
 }
 
 void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -122,30 +235,16 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 	case ESP_GATTC_OPEN_EVT:
 		if (param->open.status == ESP_GATT_OK) {
 			ESP_LOGI(TAG, "Connected to WattCycle BMS");
-			// Reset state for a new connection.
-			// product_read_ is NOT reset here: it persists across reconnects
-			// so we skip the DP_PRODUCT round-trip after the first connection.
-			this->authenticated_      = false;
-			this->auth_sent_          = false;
-			this->auth_pending_       = false;
-			this->post_auth_pending_  = false;
-			this->rx_buffer_.clear();
-			this->expected_length_    = 0;
+			this->reset_connection_();
 		}
 		break;
 
 	case ESP_GATTC_DISCONNECT_EVT:
 		ESP_LOGW(TAG, "Disconnected from WattCycle BMS");
-		this->authenticated_      = false;
-		this->auth_sent_          = false;
-		// product_read_ is intentionally NOT reset: model/serial never changes,
-		// so on reconnect we skip DP_PRODUCT and go straight to DP_ANALOG.
-		this->auth_pending_       = false;
-		this->post_auth_pending_  = false;
-		this->notify_handle_      = 0;
-		this->write_handle_       = 0;
-		this->rx_buffer_.clear();
-		this->expected_length_    = 0;
+		this->reset_connection_();
+		this->notify_handle_ = 0;
+		this->write_handle_ = 0;
+		this->auth_handle_ = 0;
 		break;
 
 	case ESP_GATTC_SEARCH_CMPL_EVT: {
@@ -169,6 +268,10 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		}
 		this->notify_handle_ = notify_char->handle;
 
+		// Some packs have no auth characteristic and need no unlocking.
+		auto *auth_char = service->get_characteristic(espbt::ESPBTUUID::from_raw(AUTH_UUID));
+		this->auth_handle_ = auth_char != nullptr ? auth_char->handle : 0;
+
 		ESP_LOGI(TAG, "Write handle: 0x%04X, Notify handle: 0x%04X",
 		         static_cast<unsigned>(this->write_handle_),
 		         static_cast<unsigned>(this->notify_handle_));
@@ -177,24 +280,6 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		esp_ble_gattc_register_for_notify(this->parent_->get_gattc_if(),
 		                                  this->parent_->get_remote_bda(),
 		                                  notify_char->handle);
-		break;
-	}
-
-	case ESP_GATTC_READ_CHAR_EVT: {
-		if (param->read.status != ESP_GATT_OK) {
-			ESP_LOGW(TAG, "Read char failed: status=%d handle=0x%04X",
-			         param->read.status, static_cast<unsigned>(param->read.handle));
-			break;
-		}
-		ESP_LOGD(TAG, "READ_CHAR handle=0x%04X len=%d",
-		         static_cast<unsigned>(param->read.handle), param->read.value_len);
-
-		if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
-			ESP_LOGD(TAG, "READ data: %s",
-					 this->hex_dump_(param->read.value, param->read.value_len).c_str());
-		}
-		
-		this->handle_rx_bytes_(param->read.value, param->read.value_len);
 		break;
 	}
 
@@ -233,16 +318,10 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 			break;
 		}
 
-		ESP_LOGD(TAG, "NOTIFY received: handle=0x%04X expected=0x%04X len=%d",
-		         static_cast<unsigned>(param->notify.handle),
-		         static_cast<unsigned>(this->notify_handle_), param->notify.value_len);
-				 
-		if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
-			ESP_LOGD(TAG, "NOTIFY data: %s",
-					 this->hex_dump_(param->notify.value, param->notify.value_len).c_str());
+		ESP_LOGV(TAG, "NOTIFY %s", to_hex(param->notify.value, param->notify.value_len).c_str());
+		for (const auto &frame : this->assembler_.feed(param->notify.value, param->notify.value_len)) {
+			this->handle_frame_(frame);
 		}
-
-		this->handle_rx_bytes_(param->notify.value, param->notify.value_len);
 		break;
 	}
 
@@ -260,31 +339,24 @@ void WattCycleBLE::authenticate_() {
 
 	ESP_LOGI(TAG, "Authenticating...");
 
-	auto *service = this->parent_->get_service(espbt::ESPBTUUID::from_raw(SERVICE_UUID));
-	if (service == nullptr) {
-		ESP_LOGE(TAG, "Service not found during auth");
-		return;
-	}
-
-	auto *auth_char = service->get_characteristic(espbt::ESPBTUUID::from_raw(AUTH_UUID));
-	if (auth_char == nullptr) {
-		ESP_LOGE(TAG, "Auth characteristic not found");
-		return;
-	}
-
 	// Write "HiLink" to the auth characteristic.
 	uint8_t auth_data[] = {'H', 'i', 'L', 'i', 'n', 'k'};
-	auto status = esp_ble_gattc_write_char(
-	                  this->parent_->get_gattc_if(),
-	                  this->parent_->get_conn_id(),
-	                  auth_char->handle,
-	                  sizeof(auth_data),
-	                  auth_data,
-	                  ESP_GATT_WRITE_TYPE_NO_RSP,  // ACK not needed: post_auth delay follows
-	                  ESP_GATT_AUTH_REQ_NONE);
+	esp_err_t status = ESP_OK;
+	if (this->auth_handle_ != 0) {
+		status = esp_ble_gattc_write_char(
+		             this->parent_->get_gattc_if(),
+		             this->parent_->get_conn_id(),
+		             this->auth_handle_,
+		             sizeof(auth_data),
+		             auth_data,
+		             ESP_GATT_WRITE_TYPE_NO_RSP,  // ACK not needed: post_auth delay follows
+		             ESP_GATT_AUTH_REQ_NONE);
+	} else {
+		ESP_LOGI(TAG, "No auth characteristic, continuing without it");
+	}
 
-	if (status == ESP_GATT_OK) {
-		ESP_LOGI(TAG, "Authentication command sent");
+	if (status == ESP_OK) {
+		ESP_LOGI(TAG, "Authentication done");
 		this->auth_sent_     = true;
 		this->authenticated_ = true;
 		this->node_state     = espbt::ClientState::ESTABLISHED;
@@ -296,413 +368,384 @@ void WattCycleBLE::authenticate_() {
 	}
 }
 
-void WattCycleBLE::send_read_command_(uint16_t dp_address) {
-	if (this->write_handle_ == 0) {
-		ESP_LOGW(TAG, "Write handle not set");
-		return;
-	}
+void WattCycleBLE::send_request_(uint32_t now) {
+	Request request = this->queue_.front();
+	this->queue_.pop_front();
 
-	// Build the read frame used by the reference implementation.
-	uint8_t frame[11];
-	frame[0] = FRAME_HEAD_TX;     // 0x1E
-	frame[1] = 0x00;              // VER
-	frame[2] = 0x01;              // ADDR
-	frame[3] = FUNC_READ;         // FUNC 0x03
-	frame[4] = (dp_address >> 8) & 0xFF;
-	frame[5] = dp_address & 0xFF;
-	// READ_COUNT = 0x0000 is intentional for this device: the BMS responds
-	// with the full dataset for the requested datapoint.
-	frame[6] = 0x00;              // READ_COUNT high
-	frame[7] = 0x00;              // READ_COUNT low
+	auto frame = request.write ? build_write(this->head_, request.reg, request.value ? 1 : 0)
+	                           : build_read(this->head_, request.reg, request.extended);
+	ESP_LOGV(TAG, "TX %s", to_hex(frame.data(), frame.size()).c_str());
 
-	uint16_t crc = this->calculate_crc16_(frame, 8);
-	frame[8]  = (crc >> 8) & 0xFF;
-	frame[9]  = crc & 0xFF;
-	frame[10] = FRAME_TAIL;
-
-	ESP_LOGD(TAG, "TX: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
-	         frame[0], frame[1], frame[2], frame[3], frame[4],
-	         frame[5], frame[6], frame[7], frame[8], frame[9], frame[10]);
+	// Leftovers of an earlier reply must not end up in this one.
+	this->assembler_.reset();
+	this->active_ = request;
+	this->request_time_ = now;
 
 	auto status = esp_ble_gattc_write_char(
 	                  this->parent_->get_gattc_if(),
 	                  this->parent_->get_conn_id(),
 	                  this->write_handle_,
-	                  sizeof(frame),
-	                  frame,
+	                  frame.size(),
+	                  frame.data(),
 	                  ESP_GATT_WRITE_TYPE_NO_RSP,
 	                  ESP_GATT_AUTH_REQ_NONE);
-
-	if (status != ESP_GATT_OK) {
-		ESP_LOGW(TAG, "Failed to send read command: %d", status);
-		return;
-	}
-
-	ESP_LOGD(TAG, "Read command sent for DP 0x%04X", static_cast<unsigned>(dp_address));
-}
-
-void WattCycleBLE::handle_rx_bytes_(const uint8_t *data, size_t len) {
-	for (size_t i = 0; i < len; i++) {
-		this->rx_buffer_.push_back(data[i]);
-	}
-
-	ESP_LOGV(TAG, "RX buffer size: %zu, expected: %zu",
-	         this->rx_buffer_.size(), this->expected_length_);
-
-	if (this->expected_length_ == 0 && this->rx_buffer_.size() >= 8) {
-		if (this->rx_buffer_[0] != FRAME_HEAD_RX) {
-			ESP_LOGW(TAG, "Invalid frame head: 0x%02X, discarding buffer", this->rx_buffer_[0]);
-			this->rx_buffer_.clear();
-			return;
-		}
-
-		uint16_t data_len = (this->rx_buffer_[6] << 8) | this->rx_buffer_[7];
-		this->expected_length_ = data_len + 11;
-		ESP_LOGD(TAG, "Expected frame length: %zu (data_len=%u)",
-		         this->expected_length_, static_cast<unsigned>(data_len));
-
-		if (this->expected_length_ > MAX_FRAME_LENGTH) {
-			ESP_LOGW(TAG, "Frame too large: %zu bytes, discarding buffer", this->expected_length_);
-			this->rx_buffer_.clear();
-			this->expected_length_ = 0;
-			return;
-		}
-	}
-
-	if (this->expected_length_ > 0 && this->rx_buffer_.size() >= this->expected_length_) {
-		if (this->rx_buffer_[this->expected_length_ - 1] == FRAME_TAIL) {
-			ESP_LOGD(TAG, "Complete frame received (%zu bytes)", this->expected_length_);
-
-			std::vector<uint8_t> frame(this->rx_buffer_.begin(),
-			                           this->rx_buffer_.begin() + this->expected_length_);
-			this->parse_frame_(frame);
-		} else {
-			ESP_LOGW(TAG, "Invalid frame tail: 0x%02X at pos %zu",
-			         this->rx_buffer_[this->expected_length_ - 1], this->expected_length_ - 1);
-		}
-
-		this->rx_buffer_.clear();
-		this->expected_length_ = 0;
+	if (status != ESP_OK) {
+		// The timeout sends it again.
+		ESP_LOGW(TAG, "Failed to send request for register 0x%04X: %d", request.reg, status);
 	}
 }
 
-void WattCycleBLE::parse_frame_(const std::vector<uint8_t> &frame) {
-	if (frame.size() < 11) {
-		ESP_LOGW(TAG, "Frame too short: %zu bytes", frame.size());
+void WattCycleBLE::handle_timeout_() {
+	Request request = *this->active_;
+	request.attempts++;
+
+	// The first question about the extension is only a test, so ask it once.
+	bool testing = request.extended && this->extension_ == Extension::UNTESTED;
+	uint8_t attempts = testing ? 1 : REQUEST_ATTEMPTS;
+	if (!this->head_confirmed_) {
+		// Older units only listen to the other head byte, so try both.
+		attempts = REQUEST_ATTEMPTS * 2;
+		this->head_ = this->head_ == HEAD_ALT ? HEAD_STD : HEAD_ALT;
+	}
+
+	if (request.attempts < attempts) {
+		ESP_LOGD(TAG, "No reply for register 0x%04X, trying again with head 0x%02X", request.reg, this->head_);
+		this->active_.reset();
+		this->queue_.push_front(request);
+		return;
+	}
+	this->fail_request_("no reply");
+}
+
+void WattCycleBLE::finish_request_() {
+	this->active_.reset();
+	this->request_time_ = millis();
+}
+
+void WattCycleBLE::fail_request_(const char *reason) {
+	Request request = *this->active_;
+	this->finish_request_();
+
+	if (request.extended && this->extension_ == Extension::UNTESTED) {
+		ESP_LOGI(TAG, "Extended readings: %s. Health and balance current stay unknown.", reason);
+		this->extension_ = Extension::MISSING;
 		return;
 	}
 
-	// CRC is calculated on all bytes except CRC_HI, CRC_LO and TAIL.
-	uint16_t calculated_crc = this->calculate_crc16_(frame.data(), frame.size() - 3);
-	uint16_t received_crc   = (frame[frame.size() - 3] << 8) | frame[frame.size() - 2];
-
-	if (calculated_crc != received_crc) {
-		ESP_LOGW(TAG, "CRC mismatch: calc=0x%04X recv=0x%04X", calculated_crc, received_crc);
-		ESP_LOGW(TAG, "Frame: %s", this->hex_dump_(frame.data(), frame.size()).c_str());
+	ESP_LOGW(TAG, "Register 0x%04X: %s", request.reg, reason);
+	if (request.write) {
+		// Read the status anyway, so that the switch shows what the battery really did.
+		this->start_switch_check_(request.reg);
 		return;
 	}
-
-	uint8_t  func       = frame[3];
-	uint16_t start_addr = (frame[4] << 8) | frame[5];
-	uint16_t data_len   = (frame[6] << 8) | frame[7];
-
-	ESP_LOGD(TAG, "Frame OK: FUNC=0x%02X ADDR=0x%04X LEN=%u",
-	         func, static_cast<unsigned>(start_addr), static_cast<unsigned>(data_len));
-
-	if (func == 0x86) {
-		ESP_LOGW(TAG, "Error response from device");
-		return;
-	}
-
-	const uint8_t *data = &frame[8];
-
-	if (start_addr == DP_ANALOG) {
-		this->parse_analog_data_(data, data_len);
-	} else if (start_addr == DP_PRODUCT) {
-		if (!this->product_read_) {
-			this->parse_product_data_(data, data_len);
-			this->product_read_ = true;
-		}
-		this->last_poll_ = millis() - this->update_interval_;
+	if (request.reg == REG_ANALOG && ++this->failed_polls_ >= MAX_FAILED_POLLS) {
+		ESP_LOGW(TAG, "No readings after %u polls, reconnecting", this->failed_polls_);
+		this->head_confirmed_ = false;
+		this->extension_ = Extension::UNTESTED;
+		this->reset_connection_();
+		this->parent_->disconnect();
 	}
 }
 
-void WattCycleBLE::parse_analog_data_(const uint8_t *data, size_t len) {
-	if (len < 1) {
-		ESP_LOGW(TAG, "Analog data too short: %zu bytes", len);
+void WattCycleBLE::handle_frame_(const Frame &frame) {
+	if (frame.reg != REG_PRODUCT) {  // the product reply holds the serial number
+		ESP_LOGD(TAG, "RX register 0x%04X function 0x%02X version %u, %zu bytes: %s", frame.reg, frame.function,
+		         frame.version, frame.payload.size(), to_hex(frame.payload.data(), frame.payload.size()).c_str());
+	}
+
+	const uint8_t function = frame.function & ~FUNC_ERROR_FLAG;
+	const bool expected = this->active_.has_value() && this->active_->reg == frame.reg &&
+	                      function == (this->active_->write ? FUNC_WRITE : FUNC_READ);
+	if (!expected) {
+		// Late replies arrive here too. The next poll brings fresh values.
+		return;
+	}
+	if (!this->head_confirmed_) {
+		ESP_LOGD(TAG, "Battery answers to head 0x%02X", this->head_);
+		this->head_confirmed_ = true;
+	}
+	if (frame.is_error()) {
+		this->fail_request_("refused by the battery");
+		return;
+	}
+	if (this->active_->write) {
+		ESP_LOGD(TAG, "Switch command accepted");
+		this->start_switch_check_(frame.reg);
+		this->finish_request_();
 		return;
 	}
 
-	size_t offset = 0;
-
-	uint8_t cell_count = data[offset++];
-	ESP_LOGD(TAG, "Cell count: %d", cell_count);
-
-	if (offset + cell_count * 2 > len) {
-		ESP_LOGW(TAG, "Buffer overflow in cell voltages");
+	switch (frame.reg) {
+	case REG_ANALOG:
+		this->handle_analog_(frame);
 		return;
+	case REG_STATUS:
+		this->handle_status_(frame);
+		break;
+	case REG_PRODUCT:
+		this->handle_product_(frame);
+		break;
+	case REG_TEMP_LIMITS:
+		this->handle_limits_(parse_temp_limits(frame.payload));
+		break;
+	case REG_CELL_SETTINGS:
+		this->handle_limits_(parse_cell_settings(frame.payload));
+		break;
+	case REG_PROTECTION_LIMITS:
+		this->handle_limits_(parse_protection_limits(frame.payload));
+		break;
+	default:
+		break;
 	}
+	this->finish_request_();
+}
 
-	std::vector<float> cell_voltages;
-	cell_voltages.reserve(cell_count);
-	for (uint8_t i = 0; i < cell_count; i++) {
-		uint16_t cell_raw = (data[offset] << 8) | data[offset + 1];
-		offset += 2;
-		cell_voltages.push_back(cell_raw / 1000.0f);
-	}
-	for (size_t i = 0; i < cell_voltages.size() && i < this->cell_voltage_sensors_.size(); i++) {
-		if (this->cell_voltage_sensors_[i] != nullptr) {
-			this->cell_voltage_sensors_[i]->publish_state(cell_voltages[i]);
-		}
-	}
+void WattCycleBLE::handle_analog_(const Frame &frame) {
+	const Request request = *this->active_;
+	const float scale = this->capacity_scale_ > 0 ? this->capacity_scale_ : this->detected_capacity_scale_;
+	AnalogData data;
+	bool valid = parse_analog(frame.payload, scale, data);
 
-	if (offset + 1 > len) {
-		ESP_LOGW(TAG, "Buffer overflow at temp_count");
-		return;
-	}
-	uint8_t temp_count = data[offset++];
-	ESP_LOGD(TAG, "Temperature count: %d", temp_count);
-
-	if (temp_count < 2) {
-		ESP_LOGW(TAG, "Analog data has too few temperatures: %d", temp_count);
-		return;
-	}
-
-	if (offset + 2 > len) {
-		ESP_LOGW(TAG, "Buffer overflow at MOS temp");
-		return;
-	}
-	uint16_t mos_temp_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float mos_temp = this->parse_temperature_(mos_temp_raw);
-
-	if (this->mos_temperature_sensor_ != nullptr) {
-		this->mos_temperature_sensor_->publish_state(mos_temp);
-	}
-	ESP_LOGD(TAG, "MOS Temperature: %.1f C (raw=%u)",
-	         mos_temp, static_cast<unsigned>(mos_temp_raw));
-
-	if (offset + 2 > len) {
-		ESP_LOGW(TAG, "Buffer overflow at PCB temp");
-		return;
-	}
-	uint16_t pcb_temp_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float pcb_temp = this->parse_temperature_(pcb_temp_raw);
-	if (this->pcb_temperature_sensor_ != nullptr) {
-		this->pcb_temperature_sensor_->publish_state(pcb_temp);
-	}
-
-	std::vector<float> cell_temps;
-	if (temp_count > 2) {
-		size_t cell_temps_count = temp_count - 2;
-		size_t cell_temps_bytes = cell_temps_count * 2;
-		if (offset + cell_temps_bytes > len) {
-			ESP_LOGW(TAG, "Buffer overflow in cell temperatures");
+	if (request.extended && this->extension_ == Extension::UNTESTED) {
+		// Only trust the longer reply when it describes the same battery.
+		if (!valid || !data.has_extension || data.cell_voltages.size() != this->cell_count_) {
+			this->fail_request_("not sent by this firmware");
 			return;
 		}
-		cell_temps.reserve(cell_temps_count);
-		for (size_t i = 0; i < cell_temps_count; i++) {
-			uint16_t temp_raw = (data[offset] << 8) | data[offset + 1];
-			offset += 2;
-			cell_temps.push_back(this->parse_temperature_(temp_raw));
+		ESP_LOGI(TAG, "Extended readings are available");
+		this->extension_ = Extension::AVAILABLE;
+	}
+	if (!valid) {
+		this->fail_request_("unexpected layout");
+		return;
+	}
+	this->finish_request_();
+	this->failed_polls_ = 0;
+	this->last_analog_ = millis();
+	this->analog_live_ = true;
+	this->cell_count_ = data.cell_voltages.size();
+
+	for (size_t i = 0; i < data.cell_voltages.size() && i < this->cell_voltage_sensors_.size(); i++) {
+		publish(this->cell_voltage_sensors_[i], data.cell_voltages[i]);
+	}
+	for (size_t i = 0; i < data.cell_temperatures.size() && i < this->cell_temperature_sensors_.size(); i++) {
+		publish(this->cell_temperature_sensors_[i], data.cell_temperatures[i]);
+	}
+	auto cells = std::minmax_element(data.cell_voltages.begin(), data.cell_voltages.end());
+	float spread = (*cells.second - *cells.first) * 1000.0f;
+	publish(this->cell_spread_sensor_, spread);
+
+	publish(this->mos_temperature_sensor_, data.mos_temperature);
+	publish(this->pcb_temperature_sensor_, data.pcb_temperature);
+	publish(this->battery_current_sensor_, data.current);
+	publish(this->battery_voltage_sensor_, data.voltage);
+	publish(this->battery_power_sensor_, data.voltage * data.current);
+	publish(this->remaining_capacity_sensor_, data.remaining_ah);
+	publish(this->total_capacity_sensor_, data.total_ah);
+	publish(this->cycles_sensor_, data.cycles);
+	publish(this->design_capacity_sensor_, data.design_ah);
+	publish(this->soc_sensor_, data.soc);
+	publish(this->soh_sensor_, data.soh);
+	publish(this->cumulative_capacity_sensor_, data.cumulative_ah);
+	publish(this->remaining_time_sensor_, data.remaining_minutes);
+	publish(this->protection_count_sensor_, data.protection_count);
+	publish(this->balance_current_sensor_, data.balance_current);
+
+	ESP_LOGD(TAG, "%zu cells %.3f-%.3fV (%.0fmV apart), %zu cell temperatures, %.2fV, %.1fA, SOC %d%%",
+	         data.cell_voltages.size(), *cells.first, *cells.second, spread, data.cell_temperatures.size(),
+	         data.voltage, data.current, data.soc.has_value() ? int(*data.soc) : -1);
+
+	if (!data.has_extension && this->extension_ == Extension::UNTESTED && this->wants_extension_()) {
+		Request extended{REG_ANALOG};
+		extended.extended = true;
+		this->queue_.push_back(extended);
+	}
+}
+
+void WattCycleBLE::handle_status_(const Frame &frame) {
+	StatusData data;
+	if (!parse_status(frame.payload, data)) {
+		ESP_LOGW(TAG, "Status reply has an unexpected layout");
+		return;
+	}
+	const uint32_t now = millis();
+	this->last_status_ = now;
+	this->status_live_ = true;
+
+	publish(this->battery_mode_text_sensor_, battery_mode_text(data.battery_mode));
+	publish(this->protections_text_sensor_, protections_text(data));
+	publish(this->warnings_text_sensor_, warnings_text(data));
+	publish(this->faults_text_sensor_, faults_text(data));
+	publish(this->problem_binary_sensor_, (data.status1 | data.status2 | data.status5) != 0);
+	publish(this->warning_binary_sensor_, (data.warning1 | data.warning2) != 0);
+	publish(this->charge_mosfet_binary_sensor_, data.charge_mosfet());
+	publish(this->discharge_mosfet_binary_sensor_, data.discharge_mosfet());
+
+	if (data.balancing.has_value()) {
+		publish(this->balancing_binary_sensor_, *data.balancing != 0);
+		publish(this->balancing_cells_text_sensor_, balancing_text(data));
+		for (size_t i = 0; i < data.cell_count && i < this->cell_balancing_binary_sensors_.size(); i++) {
+			publish(this->cell_balancing_binary_sensors_[i], data.cell_balancing(i));
 		}
 	}
-	for (size_t i = 0; i < cell_temps.size() && i < this->cell_temperature_sensors_.size(); i++) {
-		if (this->cell_temperature_sensors_[i] != nullptr) {
-			this->cell_temperature_sensors_[i]->publish_state(cell_temps[i]);
+
+	const bool states[2] = {data.charge_mosfet(), data.discharge_mosfet()};
+	for (size_t i = 0; i < 2; i++) {
+		auto &item = this->switches_[i];
+		if (item.entity == nullptr) {
+			continue;
 		}
-	}
-
-	if (offset + 2 > len) {
-		ESP_LOGW(TAG, "Buffer overflow at current");
-		return;
-	}
-	float current = this->parse_current_negative_(&data[offset]);
-	offset += 2;
-
-	if (this->battery_current_sensor_ != nullptr) {
-		this->battery_current_sensor_->publish_state(current);
-	}
-	ESP_LOGD(TAG, "Current: %.2fA", current);
-
-	if (offset + 2 > len) {
-		ESP_LOGW(TAG, "Buffer overflow at voltage");
-		return;
-	}
-	uint16_t voltage_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float voltage = voltage_raw / 100.0f;
-
-	if (this->battery_voltage_sensor_ != nullptr) {
-		this->battery_voltage_sensor_->publish_state(voltage);
-	}
-	ESP_LOGD(TAG, "Voltage: %.2fV (raw=%u)", voltage, static_cast<unsigned>(voltage_raw));
-
-	if (offset + 10 > len) {
-		ESP_LOGW(TAG, "Analog data missing capacity/cycle/SOC fields: offset=%zu len=%zu", offset, len);
-		return;
-	}
-
-	uint16_t remaining_capacity_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float remaining_capacity = remaining_capacity_raw / 10.0f;
-	if (this->remaining_capacity_sensor_ != nullptr) {
-		this->remaining_capacity_sensor_->publish_state(remaining_capacity);
-	}
-
-	uint16_t total_capacity_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float total_capacity = total_capacity_raw / 10.0f;
-	if (this->total_capacity_sensor_ != nullptr) {
-		this->total_capacity_sensor_->publish_state(total_capacity);
-	}
-
-	uint16_t cycles = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	if (this->cycles_sensor_ != nullptr) {
-		this->cycles_sensor_->publish_state(cycles);
-	}
-
-	uint16_t design_capacity_raw = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	float design_capacity = design_capacity_raw / 10.0f;
-	if (this->design_capacity_sensor_ != nullptr) {
-		this->design_capacity_sensor_->publish_state(design_capacity);
-	}
-
-	uint16_t soc = (data[offset] << 8) | data[offset + 1];
-	offset += 2;
-	if (this->soc_sensor_ != nullptr) {
-		this->soc_sensor_->publish_state(soc);
-	}
-
-	float power = voltage * current;
-	if (this->battery_power_sensor_ != nullptr) {
-		this->battery_power_sensor_->publish_state(power);
-	}
-	ESP_LOGD(TAG, "Power: %.1fW", power);
-	ESP_LOGD(TAG, "SOC: %u%%, remaining: %.1fAh, total: %.1fAh, design: %.1fAh, cycles: %u",
-	         static_cast<unsigned>(soc), remaining_capacity, total_capacity, design_capacity,
-	         static_cast<unsigned>(cycles));
-	ESP_LOGD(TAG, "PCB Temperature: %.1f C (raw=%u), cell temps: %zu",
-	         pcb_temp, static_cast<unsigned>(pcb_temp_raw), cell_temps.size());
-
-	if (!cell_voltages.empty()) {
-		float min_cell = cell_voltages[0];
-		float max_cell = cell_voltages[0];
-		for (float cell_voltage : cell_voltages) {
-			if (cell_voltage < min_cell) {
-				min_cell = cell_voltage;
+		if (item.pending && states[i] != item.target) {
+			if (int32_t(now - item.deadline) < 0) {
+				continue;  // the BMS needs a moment to report the new state
 			}
-			if (cell_voltage > max_cell) {
-				max_cell = cell_voltage;
-			}
+			ESP_LOGW(TAG, "%s MOSFET did not turn %s", i == 0 ? "Charge" : "Discharge", ONOFF(item.target));
 		}
-		ESP_LOGD(TAG, "Cell voltage min/max/spread: %.3fV / %.3fV / %.0fmV",
-		         min_cell, max_cell, (max_cell - min_cell) * 1000.0f);
-		if (this->cell_spread_sensor_ != nullptr) {
-			this->cell_spread_sensor_->publish_state((max_cell - min_cell) * 1000.0f);
+		item.pending = false;
+		item.entity->publish_state(states[i]);
+	}
+}
+
+void WattCycleBLE::handle_product_(const Frame &frame) {
+	ProductData data;
+	if (!parse_product(frame.payload, data)) {
+		// Asked again at the next poll.
+		ESP_LOGW(TAG, "Unexpected product payload length: %zu", frame.payload.size());
+		return;
+	}
+	this->product_read_ = true;
+	this->detected_capacity_scale_ = capacity_scale_for_firmware(data.firmware);
+
+	ESP_LOGI(TAG, "Product model/fw: %s", data.firmware.c_str());
+	ESP_LOGI(TAG, "Product manufacturer: %s", data.manufacturer.c_str());
+	ESP_LOGI(TAG, "Product serial: %s", data.serial.c_str());
+	publish(this->model_or_fw_text_sensor_, data.firmware);
+	publish(this->manufacturer_text_sensor_, data.manufacturer);
+	publish(this->serial_text_sensor_, data.serial);
+	if (!data.hardware.empty()) {
+		publish(this->hardware_version_text_sensor_, data.hardware);
+	}
+}
+
+void WattCycleBLE::handle_limits_(const std::vector<LimitValue> &limits) {
+	if (limits.empty()) {
+		ESP_LOGW(TAG, "This settings reply has an unknown layout, so its values stay unknown");
+	}
+	for (const auto &item : limits) {
+		publish(this->limit_sensors_[item.id], item.value);
+	}
+}
+
+void WattCycleBLE::request_switch(uint16_t reg, bool state) {
+	const size_t index = reg == REG_CHARGE_SWITCH ? 0 : 1;
+	// Only act on a battery that is answering right now.
+	if (!this->authenticated_ || !this->head_confirmed_ || !this->status_live_) {
+		ESP_LOGW(TAG, "Battery is not connected, switch command ignored");
+		return;
+	}
+	ESP_LOGI(TAG, "Turning %s %s", index == 0 ? "charging" : "discharging", ONOFF(state));
+
+	// A newer command replaces an older one that is still waiting.
+	for (auto it = this->queue_.begin(); it != this->queue_.end();) {
+		it = it->write && it->reg == reg ? this->queue_.erase(it) : it + 1;
+	}
+	Request request{reg};
+	request.write = true;
+	request.value = state;
+	this->queue_.push_front(request);
+
+	auto &item = this->switches_[index];
+	item.pending = true;
+	item.target = state;
+	item.deadline = millis() + SWITCH_TIMEOUT;
+}
+
+void WattCycleBLE::start_switch_check_(uint16_t reg) {
+	this->switch_check_time_ = millis();
+	this->switches_[reg == REG_CHARGE_SWITCH ? 0 : 1].deadline = millis() + SWITCH_TIMEOUT;
+}
+
+void WattCycleBLE::check_availability_(uint32_t now) {
+	if (this->availability_timeout_ == 0) {
+		return;
+	}
+	if (this->analog_live_ && now - this->last_analog_ >= this->availability_timeout_) {
+		ESP_LOGW(TAG, "No readings for %" PRIu32 "s, marking them unknown", this->availability_timeout_ / 1000);
+		this->clear_analog_();
+	}
+	if (this->status_live_ && now - this->last_status_ >= this->availability_timeout_) {
+		this->clear_status_();
+	}
+}
+
+void WattCycleBLE::clear_analog_() {
+	this->analog_live_ = false;
+	this->settings_due_ = true;
+	for (auto *sensor :
+	        {this->battery_voltage_sensor_, this->battery_current_sensor_, this->battery_power_sensor_,
+	         this->mos_temperature_sensor_, this->pcb_temperature_sensor_, this->soc_sensor_,
+	         this->remaining_capacity_sensor_, this->total_capacity_sensor_, this->design_capacity_sensor_,
+	         this->cycles_sensor_, this->cell_spread_sensor_, this->soh_sensor_, this->cumulative_capacity_sensor_,
+	         this->remaining_time_sensor_, this->protection_count_sensor_, this->balance_current_sensor_
+	        }) {
+		invalidate(sensor);
+	}
+	for (auto *sensor : this->cell_voltage_sensors_) {
+		invalidate(sensor);
+	}
+	for (auto *sensor : this->cell_temperature_sensors_) {
+		invalidate(sensor);
+	}
+	for (auto *sensor : this->limit_sensors_) {
+		invalidate(sensor);
+	}
+}
+
+void WattCycleBLE::clear_status_() {
+	// A switch has no unknown state, so the two switches keep their last one.
+	this->status_live_ = false;
+	for (auto *sensor : {this->battery_mode_text_sensor_, this->protections_text_sensor_, this->warnings_text_sensor_,
+	                     this->faults_text_sensor_, this->balancing_cells_text_sensor_
+	                    }) {
+		invalidate(sensor);
+	}
+	for (auto *sensor : {this->balancing_binary_sensor_, this->problem_binary_sensor_, this->warning_binary_sensor_,
+	                     this->charge_mosfet_binary_sensor_, this->discharge_mosfet_binary_sensor_
+	                    }) {
+		invalidate(sensor);
+	}
+	for (auto *sensor : this->cell_balancing_binary_sensors_) {
+		invalidate(sensor);
+	}
+}
+
+bool WattCycleBLE::wants_status_() const {
+	return this->battery_mode_text_sensor_ != nullptr || this->protections_text_sensor_ != nullptr ||
+	       this->warnings_text_sensor_ != nullptr || this->faults_text_sensor_ != nullptr ||
+	       this->balancing_cells_text_sensor_ != nullptr || this->balancing_binary_sensor_ != nullptr ||
+	       !this->cell_balancing_binary_sensors_.empty() || this->problem_binary_sensor_ != nullptr ||
+	       this->warning_binary_sensor_ != nullptr || this->charge_mosfet_binary_sensor_ != nullptr ||
+	       this->discharge_mosfet_binary_sensor_ != nullptr || this->switches_[0].entity != nullptr ||
+	       this->switches_[1].entity != nullptr;
+}
+
+bool WattCycleBLE::wants_extension_() const {
+	return this->soh_sensor_ != nullptr || this->cumulative_capacity_sensor_ != nullptr ||
+	       this->remaining_time_sensor_ != nullptr || this->protection_count_sensor_ != nullptr ||
+	       this->balance_current_sensor_ != nullptr;
+}
+
+bool WattCycleBLE::wants_limits_(LimitId first, LimitId last) const {
+	for (uint8_t id = first; id <= last; id++) {
+		if (this->limit_sensors_[id] != nullptr) {
+			return true;
 		}
 	}
+	return false;
 }
 
-void WattCycleBLE::parse_product_data_(const uint8_t *data, size_t len) {
-	std::string model_or_fw;
-	std::string manufacturer;
-	std::string serial;
-
-	if (len == 60) {
-		model_or_fw = this->trim_ascii_(data, 20);
-		manufacturer = this->trim_ascii_(data + 20, 20);
-		serial = this->trim_ascii_(data + 40, 20);
-	} else {
-		ESP_LOGW(TAG, "Unexpected product payload length: %zu", len);
-		model_or_fw = "unknown";
-		manufacturer = "unknown";
-		char buf[40];
-		snprintf(buf, sizeof(buf), "unexpected length %zu: ", len);
-		serial = buf;
-		serial += this->hex_encode_(data, len);
-	}
-
-	ESP_LOGI(TAG, "Product model/fw: %s", model_or_fw.c_str());
-	ESP_LOGI(TAG, "Product manufacturer: %s", manufacturer.c_str());
-	ESP_LOGI(TAG, "Product serial: %s", serial.c_str());
-
-	if (this->model_or_fw_text_sensor_ != nullptr) {
-		this->model_or_fw_text_sensor_->publish_state(model_or_fw);
-	}
-	if (this->manufacturer_text_sensor_ != nullptr) {
-		this->manufacturer_text_sensor_->publish_state(manufacturer);
-	}
-	if (this->serial_text_sensor_ != nullptr) {
-		this->serial_text_sensor_->publish_state(serial);
-	}
-}
-
-uint16_t WattCycleBLE::calculate_crc16_(const uint8_t *data, size_t len) {
-	uint8_t crc_hi = 0xFF;
-	uint8_t crc_lo = 0xFF;
-
-	for (size_t i = 0; i < len; i++) {
-		uint8_t index = crc_hi ^ data[i];
-		crc_hi = crc_lo ^ CRC_HI_TABLE[index];
-		crc_lo = CRC_LO_TABLE[index];
-	}
-
-	// Pack CRC bytes in protocol transmit order.
-	return (crc_lo << 8) | crc_hi;
-}
-
-float WattCycleBLE::parse_temperature_(uint16_t raw) {
-	return (raw - 2730) / 10.0f;
-}
-
-float WattCycleBLE::parse_current_negative_(const uint8_t *buffer) {
-	// Keep the bytes unsigned to avoid implementation-defined signed bit ops.
-	uint8_t byte0 = buffer[0];
-	uint8_t byte1 = buffer[1];
-
-	bool     is_negative = (byte0 & 0x80) != 0;
-	bool     has_decimal = (byte0 & 0x40) != 0;
-	uint16_t raw_value   = byte1 | ((byte0 & 0x3F) << 8);
-
-	float current = has_decimal ? (raw_value / 10.0f) : (float) raw_value;
-	return is_negative ? -current : current;
-}
-
-std::string WattCycleBLE::hex_encode_(const uint8_t *data, size_t len) {
-	std::string out;
-	out.reserve(len * 2);
-	for (size_t i = 0; i < len; i++) {
-		char buf[3];
-		snprintf(buf, sizeof(buf), "%02X", data[i]);
-		out += buf;
-	}
-	return out;
-}
-
-std::string WattCycleBLE::hex_dump_(const uint8_t *data, size_t len) {
-	std::string out;
-	out.reserve(len * 3);
-	for (size_t i = 0; i < len; i++) {
-		if (i != 0) {
-			out += ' ';
-		}
-		char buf[3];
-		snprintf(buf, sizeof(buf), "%02X", data[i]);
-		out += buf;
-	}
-	return out;
-}
-
-std::string WattCycleBLE::trim_ascii_(const uint8_t *data, size_t len) {
-	std::string out(reinterpret_cast<const char *>(data), len);
-	while (!out.empty() && (out.back() == '\0' || out.back() == ' ')) {
-		out.pop_back();
-	}
-	return out;
+bool WattCycleBLE::switch_pending_() const {
+	return this->switches_[0].pending || this->switches_[1].pending;
 }
 
 }  // namespace wattcycle_ble

@@ -1,10 +1,16 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+#include "wattcycle_protocol.h"
+#include <array>
+#include <deque>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,14 +23,23 @@ static const char *WRITE_UUID   = "0000fff2-0000-1000-8000-00805f9b34fb";
 static const char *NOTIFY_UUID  = "0000fff1-0000-1000-8000-00805f9b34fb";
 static const char *AUTH_UUID    = "0000fffa-0000-1000-8000-00805f9b34fb";
 
+class WattCycleBLE;
 
-// Protocol constants
-static const uint8_t  FRAME_HEAD_TX = 0x1E;
-static const uint8_t  FRAME_HEAD_RX = 0x7E;
-static const uint8_t  FRAME_TAIL = 0x0D;
-static const uint8_t  FUNC_READ  = 0x03;
-static const uint16_t DP_ANALOG  = 0x008C;
-static const uint16_t DP_PRODUCT = 0x0092;
+/// Charge or discharge MOSFET. The state always comes from the BMS: nothing is
+/// restored or written at start-up.
+class WattCycleSwitch : public switch_::Switch {
+public:
+	void set_parent(WattCycleBLE *parent, uint16_t reg) {
+		this->parent_ = parent;
+		this->reg_ = reg;
+	}
+
+protected:
+	void write_state(bool state) override;
+
+	WattCycleBLE *parent_{nullptr};
+	uint16_t reg_{0};
+};
 
 class WattCycleBLE : public Component, public ble_client::BLEClientNode {
 public:
@@ -48,6 +63,18 @@ public:
 	}
 	void set_poll_offset(uint32_t offset) {
 		this->poll_offset_ = offset;
+	}
+	/// How often the configured limits are read again.
+	void set_settings_interval(uint32_t interval) {
+		this->settings_interval_ = interval;
+	}
+	/// Readings turn unknown after this long without a valid reply. 0 keeps the last value.
+	void set_availability_timeout(uint32_t timeout) {
+		this->availability_timeout_ = timeout;
+	}
+	/// 0 picks the scale from the firmware version.
+	void set_capacity_scale(float scale) {
+		this->capacity_scale_ = scale;
 	}
 
 	void set_battery_voltage_sensor(sensor::Sensor *sensor) {
@@ -98,6 +125,75 @@ public:
 	void set_serial_text_sensor(text_sensor::TextSensor *sensor) {
 		this->serial_text_sensor_ = sensor;
 	}
+	void set_hardware_version_text_sensor(text_sensor::TextSensor *sensor) {
+		this->hardware_version_text_sensor_ = sensor;
+	}
+
+	void set_soh_sensor(sensor::Sensor *sensor) {
+		this->soh_sensor_ = sensor;
+	}
+	void set_cumulative_capacity_sensor(sensor::Sensor *sensor) {
+		this->cumulative_capacity_sensor_ = sensor;
+	}
+	void set_remaining_time_sensor(sensor::Sensor *sensor) {
+		this->remaining_time_sensor_ = sensor;
+	}
+	void set_protection_count_sensor(sensor::Sensor *sensor) {
+		this->protection_count_sensor_ = sensor;
+	}
+	void set_balance_current_sensor(sensor::Sensor *sensor) {
+		this->balance_current_sensor_ = sensor;
+	}
+	void set_limit_sensor(LimitId id, sensor::Sensor *sensor) {
+		this->limit_sensors_[id] = sensor;
+	}
+
+	void set_battery_mode_text_sensor(text_sensor::TextSensor *sensor) {
+		this->battery_mode_text_sensor_ = sensor;
+	}
+	void set_protections_text_sensor(text_sensor::TextSensor *sensor) {
+		this->protections_text_sensor_ = sensor;
+	}
+	void set_warnings_text_sensor(text_sensor::TextSensor *sensor) {
+		this->warnings_text_sensor_ = sensor;
+	}
+	void set_faults_text_sensor(text_sensor::TextSensor *sensor) {
+		this->faults_text_sensor_ = sensor;
+	}
+	void set_balancing_cells_text_sensor(text_sensor::TextSensor *sensor) {
+		this->balancing_cells_text_sensor_ = sensor;
+	}
+
+	void set_balancing_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->balancing_binary_sensor_ = sensor;
+	}
+	void add_cell_balancing_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->cell_balancing_binary_sensors_.push_back(sensor);
+	}
+	void set_problem_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->problem_binary_sensor_ = sensor;
+	}
+	void set_warning_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->warning_binary_sensor_ = sensor;
+	}
+	void set_charge_mosfet_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->charge_mosfet_binary_sensor_ = sensor;
+	}
+	void set_discharge_mosfet_binary_sensor(binary_sensor::BinarySensor *sensor) {
+		this->discharge_mosfet_binary_sensor_ = sensor;
+	}
+
+	void set_charge_switch(WattCycleSwitch *sw) {
+		sw->set_parent(this, REG_CHARGE_SWITCH);
+		this->switches_[0].entity = sw;
+	}
+	void set_discharge_switch(WattCycleSwitch *sw) {
+		sw->set_parent(this, REG_DISCHARGE_SWITCH);
+		this->switches_[1].entity = sw;
+	}
+
+	/// Used by WattCycleSwitch.
+	void request_switch(uint16_t reg, bool state);
 
 protected:
 	// Non-blocking delays used after GATT operations.
@@ -124,11 +220,38 @@ protected:
 	text_sensor::TextSensor *model_or_fw_text_sensor_{nullptr};
 	text_sensor::TextSensor *manufacturer_text_sensor_{nullptr};
 	text_sensor::TextSensor *serial_text_sensor_{nullptr};
+	text_sensor::TextSensor *hardware_version_text_sensor_{nullptr};
+	sensor::Sensor *soh_sensor_{nullptr};
+	sensor::Sensor *cumulative_capacity_sensor_{nullptr};
+	sensor::Sensor *remaining_time_sensor_{nullptr};
+	sensor::Sensor *protection_count_sensor_{nullptr};
+	sensor::Sensor *balance_current_sensor_{nullptr};
+	std::array<sensor::Sensor *, LIMIT_COUNT> limit_sensors_{};
+	text_sensor::TextSensor *battery_mode_text_sensor_{nullptr};
+	text_sensor::TextSensor *protections_text_sensor_{nullptr};
+	text_sensor::TextSensor *warnings_text_sensor_{nullptr};
+	text_sensor::TextSensor *faults_text_sensor_{nullptr};
+	text_sensor::TextSensor *balancing_cells_text_sensor_{nullptr};
+	binary_sensor::BinarySensor *balancing_binary_sensor_{nullptr};
+	std::vector<binary_sensor::BinarySensor *> cell_balancing_binary_sensors_;
+	binary_sensor::BinarySensor *problem_binary_sensor_{nullptr};
+	binary_sensor::BinarySensor *warning_binary_sensor_{nullptr};
+	binary_sensor::BinarySensor *charge_mosfet_binary_sensor_{nullptr};
+	binary_sensor::BinarySensor *discharge_mosfet_binary_sensor_{nullptr};
 
 	// Timing
 	uint32_t update_interval_{10000};
 	uint32_t poll_offset_{0};
 	uint32_t last_poll_{0};
+	uint32_t settings_interval_{3600000};
+	uint32_t last_settings_{0};
+	uint32_t availability_timeout_{0};
+	uint32_t last_analog_{0};
+	uint32_t last_status_{0};
+	bool poll_due_{false};
+	bool settings_due_{true};
+	bool analog_live_{false};
+	bool status_live_{false};
 
 	// Connection state
 	bool authenticated_{false};
@@ -139,25 +262,62 @@ protected:
 	uint16_t notify_handle_{0};
 	uint16_t write_handle_{0};
 
-	// Receive buffer
-	std::vector<uint8_t> rx_buffer_;
-	size_t expected_length_{0};
+	uint16_t auth_handle_{0};
+
+	// One request is sent at a time, and the next one waits for its reply or timeout.
+	struct Request {
+		uint16_t reg;
+		bool write{false};
+		bool value{false};
+		bool extended{false};
+		uint8_t attempts{0};
+	};
+	std::deque<Request> queue_;
+	std::optional<Request> active_;
+	uint32_t request_time_{0};
+	uint8_t failed_polls_{0};
+	uint8_t product_tries_{0};
+
+	// Learned from the battery, and kept across reconnects.
+	uint8_t head_{HEAD_ALT};
+	bool head_confirmed_{false};
+	enum class Extension : uint8_t { UNTESTED, AVAILABLE, MISSING } extension_{Extension::UNTESTED};
+	float capacity_scale_{0};
+	float detected_capacity_scale_{0.1f};
+	size_t cell_count_{0};
+
+	struct SwitchState {
+		WattCycleSwitch *entity{nullptr};
+		bool pending{false};
+		bool target{false};
+		uint32_t deadline{0};
+	};
+	std::array<SwitchState, 2> switches_;
+	uint32_t switch_check_time_{0};
+
+	FrameAssembler assembler_;
 
 	// Internal helpers
 	void authenticate_();
-	void send_read_command_(uint16_t dp_address);
-	void handle_rx_bytes_(const uint8_t *data, size_t len);
-	void parse_frame_(const std::vector<uint8_t> &frame);
-	void parse_analog_data_(const uint8_t *data, size_t len);
-	void parse_product_data_(const uint8_t *data, size_t len);
-
-	// Utility
-	uint16_t calculate_crc16_(const uint8_t *data, size_t len);
-	float parse_temperature_(uint16_t raw);
-	float parse_current_negative_(const uint8_t *buffer);
-	std::string hex_encode_(const uint8_t *data, size_t len);
-	std::string hex_dump_(const uint8_t *data, size_t len);
-	std::string trim_ascii_(const uint8_t *data, size_t len);
+	void reset_connection_();
+	void start_poll_(uint32_t now);
+	void send_request_(uint32_t now);
+	void handle_timeout_();
+	void finish_request_();
+	void fail_request_(const char *reason);
+	void handle_frame_(const Frame &frame);
+	void handle_analog_(const Frame &frame);
+	void handle_status_(const Frame &frame);
+	void handle_product_(const Frame &frame);
+	void handle_limits_(const std::vector<LimitValue> &limits);
+	void check_availability_(uint32_t now);
+	void clear_analog_();
+	void clear_status_();
+	void start_switch_check_(uint16_t reg);
+	bool wants_status_() const;
+	bool wants_extension_() const;
+	bool wants_limits_(LimitId first, LimitId last) const;
+	bool switch_pending_() const;
 };
 
 }  // namespace wattcycle_ble

@@ -1,8 +1,9 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import ble_client, sensor, text_sensor
+from esphome.components import binary_sensor, ble_client, sensor, switch, text_sensor
 from esphome.const import (
     CONF_ID,
+    CONF_RESTORE_MODE,
     UNIT_VOLT,
     UNIT_AMPERE,
     UNIT_WATT,
@@ -13,11 +14,16 @@ from esphome.const import (
     DEVICE_CLASS_POWER,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_BATTERY,
+    DEVICE_CLASS_DURATION,
+    DEVICE_CLASS_PROBLEM,
+    ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
+    STATE_CLASS_TOTAL_INCREASING,
+    UNIT_MINUTE,
 )
 
 DEPENDENCIES = ["ble_client"]
-AUTO_LOAD = ["sensor", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "sensor", "switch", "text_sensor"]
 MULTI_CONF = True
 
 wattcycle_ble_ns = cg.esphome_ns.namespace("wattcycle_ble")
@@ -26,6 +32,7 @@ WattCycleBLE = wattcycle_ble_ns.class_(
     cg.Component,
     ble_client.BLEClientNode,
 )
+WattCycleSwitch = wattcycle_ble_ns.class_("WattCycleSwitch", switch.Switch)
 
 CONF_WATTCYCLE_BLE_ID = "wattcycle_ble_id"
 CONF_UPDATE_INTERVAL = "update_interval"
@@ -46,6 +53,121 @@ CONF_CELL_TEMPERATURES = "cell_temps"
 CONF_MODEL_OR_FW = "model_or_fw"
 CONF_MANUFACTURER = "manufacturer"
 CONF_SERIAL = "serial"
+CONF_HARDWARE_VERSION = "hardware_version"
+CONF_SETTINGS_INTERVAL = "settings_interval"
+CONF_AVAILABILITY_TIMEOUT = "availability_timeout"
+CONF_CAPACITY_SCALE = "capacity_scale"
+CONF_SOH = "soh"
+CONF_CUMULATIVE_CAPACITY = "cumulative_ah"
+CONF_REMAINING_TIME = "remaining_time"
+CONF_PROTECTION_COUNT = "protection_count"
+CONF_BALANCE_CURRENT = "balance_current"
+CONF_CELLS_BALANCING = "cells_balancing"
+CONF_CHARGE_SWITCH = "charge_switch"
+CONF_DISCHARGE_SWITCH = "discharge_switch"
+
+NEVER_MS = 0xFFFFFFFF
+
+
+def _limit_schema(unit, decimals, device_class=None):
+    kwargs = {} if device_class is None else {"device_class": device_class}
+    return sensor.sensor_schema(
+        unit_of_measurement=unit,
+        accuracy_decimals=decimals,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        **kwargs,
+    )
+
+
+# Limits configured in the BMS: YAML key -> (C++ id, schema)
+LIMITS = {
+    **{
+        f"{key}_{kind}": (
+            f"LIMIT_{key.upper()}{suffix}",
+            _limit_schema(UNIT_VOLT, decimals, DEVICE_CLASS_VOLTAGE),
+        )
+        for key, decimals in (
+            ("cell_overvoltage", 3),
+            ("cell_undervoltage", 3),
+            ("pack_overvoltage", 2),
+            ("pack_undervoltage", 2),
+        )
+        for kind, suffix in (("limit", ""), ("recovery", "_RECOVERY"))
+    },
+    **{
+        key: (cpp_id, _limit_schema(UNIT_AMPERE, 1, DEVICE_CLASS_CURRENT))
+        for key, cpp_id in (
+            ("charge_current_limit", "LIMIT_CHARGE_CURRENT"),
+            ("discharge_current_limit", "LIMIT_DISCHARGE_CURRENT"),
+            ("discharge_current_limit_2", "LIMIT_DISCHARGE_CURRENT_2"),
+        )
+    },
+    **{
+        f"{key}_{kind}": (
+            f"LIMIT_{key.upper()}{suffix}",
+            _limit_schema(UNIT_CELSIUS, 1, DEVICE_CLASS_TEMPERATURE),
+        )
+        for key in (
+            "charge_high_temp",
+            "charge_low_temp",
+            "discharge_high_temp",
+            "discharge_low_temp",
+            "mos_high_temp",
+        )
+        for kind, suffix in (("limit", ""), ("recovery", "_RECOVERY"))
+    },
+    "balance_start_voltage": (
+        "LIMIT_BALANCE_START_VOLTAGE",
+        _limit_schema(UNIT_VOLT, 3, DEVICE_CLASS_VOLTAGE),
+    ),
+    "balance_start_diff_mv": ("LIMIT_BALANCE_START_DIFF", _limit_schema("mV", 0)),
+    "sleep_timeout": (
+        "LIMIT_SLEEP_TIMEOUT",
+        _limit_schema(UNIT_MINUTE, 0, DEVICE_CLASS_DURATION),
+    ),
+}
+
+# Status readings: YAML key -> schema
+STATUS_TEXT_SENSORS = {
+    "battery_mode": text_sensor.text_sensor_schema(),
+    "protections": text_sensor.text_sensor_schema(),
+    "warnings": text_sensor.text_sensor_schema(),
+    "faults": text_sensor.text_sensor_schema(),
+    "balancing_cells": text_sensor.text_sensor_schema(),
+}
+STATUS_BINARY_SENSORS = {
+    "balancing": binary_sensor.binary_sensor_schema(),
+    "problem": binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_PROBLEM),
+    "warning": binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_PROBLEM),
+    "charge_mosfet": binary_sensor.binary_sensor_schema(),
+    "discharge_mosfet": binary_sensor.binary_sensor_schema(),
+}
+
+
+def _reject_restore(config):
+    # Restoring a state would switch the battery at every boot.
+    if config.get(CONF_RESTORE_MODE, "DISABLED") != "DISABLED":
+        raise cv.Invalid(
+            "The battery keeps this state itself, so it can't be restored",
+            path=[CONF_RESTORE_MODE],
+        )
+    for key in ("restore_state", "initial_state"):
+        if key in config:
+            raise cv.Invalid(
+                "The battery keeps this state itself, so it can't be restored",
+                path=[key],
+            )
+    return config
+
+
+MOSFET_SWITCH_SCHEMA = cv.All(
+    switch.switch_schema(
+        WattCycleSwitch,
+        block_inverted=True,
+        default_restore_mode="DISABLED",
+    ),
+    _reject_restore,
+)
 
 CONFIG_SCHEMA = cv.Schema(
     {
@@ -132,8 +254,61 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_MODEL_OR_FW): text_sensor.text_sensor_schema(),
         cv.Optional(CONF_MANUFACTURER): text_sensor.text_sensor_schema(),
         cv.Optional(CONF_SERIAL): text_sensor.text_sensor_schema(),
+        cv.Optional(CONF_HARDWARE_VERSION): text_sensor.text_sensor_schema(),
+        cv.Optional(CONF_SETTINGS_INTERVAL, default="1h"): cv.All(
+            cv.positive_time_period_milliseconds,
+            cv.Range(min=cv.TimePeriod(seconds=10)),
+        ),
+        cv.Optional(CONF_AVAILABILITY_TIMEOUT): cv.positive_time_period_milliseconds,
+        cv.Optional(CONF_CAPACITY_SCALE, default="auto"): cv.Any(
+            cv.one_of("auto", lower=True), cv.one_of(0.1, 1.0, float=True)
+        ),
+        cv.Optional(CONF_SOH): sensor.sensor_schema(
+            unit_of_measurement=UNIT_PERCENT,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_CUMULATIVE_CAPACITY): sensor.sensor_schema(
+            unit_of_measurement="Ah",
+            accuracy_decimals=1,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+        ),
+        cv.Optional(CONF_REMAINING_TIME): sensor.sensor_schema(
+            unit_of_measurement=UNIT_MINUTE,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_DURATION,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_PROTECTION_COUNT): sensor.sensor_schema(
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+        ),
+        cv.Optional(CONF_BALANCE_CURRENT): sensor.sensor_schema(
+            unit_of_measurement=UNIT_AMPERE,
+            accuracy_decimals=1,
+            device_class=DEVICE_CLASS_CURRENT,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        **{cv.Optional(key): schema for key, (_, schema) in LIMITS.items()},
+        **{cv.Optional(key): schema for key, schema in STATUS_TEXT_SENSORS.items()},
+        **{cv.Optional(key): schema for key, schema in STATUS_BINARY_SENSORS.items()},
+        cv.Optional(CONF_CELLS_BALANCING): cv.ensure_list(
+            binary_sensor.binary_sensor_schema()
+        ),
+        cv.Optional(CONF_CHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
+        cv.Optional(CONF_DISCHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
     }
 ).extend(cv.COMPONENT_SCHEMA)
+
+
+def _availability_timeout(config):
+    if CONF_AVAILABILITY_TIMEOUT in config:
+        return config[CONF_AVAILABILITY_TIMEOUT].total_milliseconds
+    interval = config[CONF_UPDATE_INTERVAL].total_milliseconds
+    if interval == NEVER_MS:
+        return 0
+    # Three missed polls, but at least a minute, so that a short drop leaves no gap.
+    return min(max(3 * interval, 60000), NEVER_MS - 1)
 
 
 async def to_code(config):
@@ -145,6 +320,10 @@ async def to_code(config):
 
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL]))
     cg.add(var.set_poll_offset(config[CONF_POLL_OFFSET]))
+    cg.add(var.set_settings_interval(config[CONF_SETTINGS_INTERVAL]))
+    cg.add(var.set_availability_timeout(_availability_timeout(config)))
+    if config[CONF_CAPACITY_SCALE] != "auto":
+        cg.add(var.set_capacity_scale(config[CONF_CAPACITY_SCALE]))
 
     if CONF_BATTERY_VOLTAGE in config:
         sens = await sensor.new_sensor(config[CONF_BATTERY_VOLTAGE])
@@ -209,3 +388,42 @@ async def to_code(config):
     if CONF_SERIAL in config:
         sens = await text_sensor.new_text_sensor(config[CONF_SERIAL])
         cg.add(var.set_serial_text_sensor(sens))
+
+    if CONF_HARDWARE_VERSION in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_HARDWARE_VERSION])
+        cg.add(var.set_hardware_version_text_sensor(sens))
+
+    for key, setter in (
+        (CONF_SOH, "set_soh_sensor"),
+        (CONF_CUMULATIVE_CAPACITY, "set_cumulative_capacity_sensor"),
+        (CONF_REMAINING_TIME, "set_remaining_time_sensor"),
+        (CONF_PROTECTION_COUNT, "set_protection_count_sensor"),
+        (CONF_BALANCE_CURRENT, "set_balance_current_sensor"),
+    ):
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(getattr(var, setter)(sens))
+
+    for key, (cpp_id, _) in LIMITS.items():
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(var.set_limit_sensor(getattr(wattcycle_ble_ns, cpp_id), sens))
+
+    for key in STATUS_TEXT_SENSORS:
+        if key in config:
+            sens = await text_sensor.new_text_sensor(config[key])
+            cg.add(getattr(var, f"set_{key}_text_sensor")(sens))
+
+    for key in STATUS_BINARY_SENSORS:
+        if key in config:
+            sens = await binary_sensor.new_binary_sensor(config[key])
+            cg.add(getattr(var, f"set_{key}_binary_sensor")(sens))
+
+    for conf in config.get(CONF_CELLS_BALANCING, []):
+        sens = await binary_sensor.new_binary_sensor(conf)
+        cg.add(var.add_cell_balancing_binary_sensor(sens))
+
+    for key in (CONF_CHARGE_SWITCH, CONF_DISCHARGE_SWITCH):
+        if key in config:
+            sw = await switch.new_switch(config[key])
+            cg.add(getattr(var, f"set_{key}")(sw))
