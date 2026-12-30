@@ -24,6 +24,8 @@ static const uint8_t FUNC_ERROR_FLAG = 0x80;
 static const uint16_t REG_TEMP_LIMITS = 0x0001;
 static const uint16_t REG_CONNECTION = 0x001E;
 static const uint16_t REG_CELL_SETTINGS = 0x0032;
+static const uint16_t REG_BALANCE_START_VOLTAGE = 0x0036;  // write only, read back in REG_CELL_SETTINGS
+static const uint16_t REG_BALANCE_START_DIFF = 0x0037;     // same
 static const uint16_t REG_PROTECTION_LIMITS = 0x0046;
 static const uint16_t REG_CHARGE_SWITCH = 0x0082;
 static const uint16_t REG_DISCHARGE_SWITCH = 0x0083;
@@ -44,6 +46,8 @@ std::string to_hex(const uint8_t *data, size_t len);
 std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended = false);
 /// One-byte write, as used by the charge and discharge switches.
 std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value);
+/// Two-byte write, as used by the settings.
+std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value);
 
 struct Frame {
 	uint8_t version{0};
@@ -142,6 +146,18 @@ enum LimitId : uint8_t {
 	LIMIT_COUNT,
 };
 
+/// A setting that can be changed, with the range that the BMS gives for it. All in mV.
+struct SettingValue {
+	uint16_t value{0};
+	uint16_t minimum{0};
+	uint16_t maximum{0};
+};
+
+struct BalanceSettings {
+	SettingValue start_voltage;
+	SettingValue start_diff;
+};
+
 struct LimitValue {
 	LimitId id;
 	float value;
@@ -162,6 +178,12 @@ bool parse_product(const std::vector<uint8_t> &payload, ProductData &out);
 std::vector<LimitValue> parse_temp_limits(const std::vector<uint8_t> &payload);
 std::vector<LimitValue> parse_cell_settings(const std::vector<uint8_t> &payload);
 std::vector<LimitValue> parse_protection_limits(const std::vector<uint8_t> &payload);
+
+/// Stricter than parse_cell_settings(), because writes depend on it: both values must
+/// also lie inside their own range.
+bool parse_balance_settings(const std::vector<uint8_t> &payload, BalanceSettings &out);
+/// True if two REG_CELL_SETTINGS replies differ in anything but live values and the setting written to `reg`.
+bool other_settings_changed(const std::vector<uint8_t> &before, const std::vector<uint8_t> &after, uint16_t reg);
 
 /// Comma-separated names of the active flags, or "none".
 std::string protections_text(const StatusData &status);

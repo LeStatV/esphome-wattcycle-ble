@@ -69,6 +69,9 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 **Switches**
 - `charge_switch`, `discharge_switch` Turn charging and discharging on or off. [Read this first](#charge-and-discharge-switches).
 
+**Settings you can change**
+- `balance_start_voltage_number`, `balance_start_diff_mv_number` Cell voltage and cell difference at which balancing starts. [Read this first](#balancing-settings).
+
 # How to use
 
 ## 1. Enable external component
@@ -141,6 +144,33 @@ They exist only if you add them:
 - A command is ignored while the battery is not connected. It is never sent later.
 - After a command, the switch changes only once the battery reports the new state. That takes up to about six seconds.
 - While the battery is out of reach, a switch keeps showing its last state. `charge_mosfet` and `discharge_mosfet` turn unknown.
+
+# Balancing settings
+
+> **Experimental.** The write commands come from the WattCycle app. Nobody has published a real write to these two settings, and where the BMS keeps them is inferred. Until someone confirms both, treat every change as a test.
+
+They exist only if you add them:
+
+```yaml
+    balance_start_voltage_number:
+      name: "BATT1 Balance Start Voltage Setting"
+    balance_start_diff_mv_number:
+      name: "BATT1 Balance Start Difference Setting"
+```
+
+- Nothing is written at start-up or after a reconnect, only when you or an automation changes the value.
+- A value outside the range that the battery reports is refused. So is any change before the battery's present settings have been read, or if its reply looks wrong.
+- After a change, the settings are read back, and the number shows what the battery reports. If the battery kept another value, or a different setting changed as well, the log has a warning with the raw replies.
+- The BMS probably keeps the value in flash memory, so don't change it from an automation that runs often.
+
+First test:
+
+1. Write down both values, as the app or the battery's display shows them.
+2. Change the difference by 1 mV, and wait for `Battery confirms` in the log.
+3. Check in the app or on the display that this value changed, and that nothing else did.
+4. Change it back.
+
+Turning balancing on or off and changing the balancing current are not included. The app has commands for both, but nobody has published their format or a way to read them back.
 
 # What is confirmed
 

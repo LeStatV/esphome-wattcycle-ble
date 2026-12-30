@@ -1,8 +1,16 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import binary_sensor, ble_client, sensor, switch, text_sensor
+from esphome.components import (
+    binary_sensor,
+    ble_client,
+    number,
+    sensor,
+    switch,
+    text_sensor,
+)
 from esphome.const import (
     CONF_ID,
+    CONF_MODE,
     CONF_RESTORE_MODE,
     UNIT_VOLT,
     UNIT_AMPERE,
@@ -16,6 +24,7 @@ from esphome.const import (
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_DURATION,
     DEVICE_CLASS_PROBLEM,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
@@ -23,7 +32,7 @@ from esphome.const import (
 )
 
 DEPENDENCIES = ["ble_client"]
-AUTO_LOAD = ["binary_sensor", "sensor", "switch", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "number", "sensor", "switch", "text_sensor"]
 MULTI_CONF = True
 
 wattcycle_ble_ns = cg.esphome_ns.namespace("wattcycle_ble")
@@ -33,6 +42,7 @@ WattCycleBLE = wattcycle_ble_ns.class_(
     ble_client.BLEClientNode,
 )
 WattCycleSwitch = wattcycle_ble_ns.class_("WattCycleSwitch", switch.Switch)
+WattCycleNumber = wattcycle_ble_ns.class_("WattCycleNumber", number.Number)
 
 CONF_WATTCYCLE_BLE_ID = "wattcycle_ble_id"
 CONF_UPDATE_INTERVAL = "update_interval"
@@ -170,6 +180,36 @@ MOSFET_SWITCH_SCHEMA = cv.All(
     _reject_restore,
 )
 
+def _setting_schema(unit, device_class=None):
+    kwargs = {} if device_class is None else {"device_class": device_class}
+    return number.number_schema(
+        WattCycleNumber,
+        unit_of_measurement=unit,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+        **kwargs,
+    ).extend(
+        {
+            # A slider is too easy to move by accident.
+            cv.Optional(CONF_MODE, default="BOX"): cv.enum(
+                number.NUMBER_MODES, upper=True
+            )
+        }
+    )
+
+
+# Settings that can be changed: YAML key -> (schema, range shown in Home Assistant).
+# The battery's own range is checked on top of this one before anything is written.
+SETTINGS = {
+    "balance_start_voltage_number": (
+        _setting_schema(UNIT_VOLT, DEVICE_CLASS_VOLTAGE),
+        {"min_value": 3.2, "max_value": 3.65, "step": 0.001},
+    ),
+    "balance_start_diff_mv_number": (
+        _setting_schema("mV"),
+        {"min_value": 1, "max_value": 500, "step": 1},
+    ),
+}
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(WattCycleBLE),
@@ -297,6 +337,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_CELLS_BALANCING): cv.ensure_list(
             binary_sensor.binary_sensor_schema()
         ),
+        **{cv.Optional(key): schema for key, (schema, _) in SETTINGS.items()},
         cv.Optional(CONF_CHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
         cv.Optional(CONF_DISCHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
     }
@@ -426,6 +467,11 @@ async def to_code(config):
     for conf in config.get(CONF_CELLS_BALANCING, []):
         sens = await binary_sensor.new_binary_sensor(conf)
         cg.add(var.add_cell_balancing_binary_sensor(sens))
+
+    for key, (_, limits) in SETTINGS.items():
+        if key in config:
+            num = await number.new_number(config[key], **limits)
+            cg.add(getattr(var, f"set_{key}")(num))
 
     for key in (CONF_CHARGE_SWITCH, CONF_DISCHARGE_SWITCH):
         if key in config:

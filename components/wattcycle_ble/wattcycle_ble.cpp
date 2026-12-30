@@ -20,6 +20,8 @@ static const uint8_t MAX_FAILED_POLLS = 3;
 static const uint8_t MAX_PRODUCT_TRIES = 2;  // per connection
 static const uint32_t SWITCH_CHECK_INTERVAL = 500;
 static const uint32_t SWITCH_TIMEOUT = 6000;
+static const uint32_t SETTING_CHECK_INTERVAL = 1000;
+static const uint32_t SETTING_TIMEOUT = 6000;
 static const uint32_t CONFIRM_GRACE = 5000;
 static const uint32_t NEVER = UINT32_MAX;
 
@@ -70,6 +72,10 @@ void WattCycleSwitch::write_state(bool state) {
 	this->parent_->request_switch(this->reg_, state);
 }
 
+void WattCycleNumber::control(float value) {
+	this->parent_->request_setting(this->reg_, value);
+}
+
 void WattCycleBLE::setup() {
 	ESP_LOGCONFIG(TAG, "Setting up WattCycle BLE...");
 }
@@ -118,6 +124,8 @@ void WattCycleBLE::dump_config() {
 	LOG_BINARY_SENSOR("  ", "Discharge MOSFET", this->discharge_mosfet_binary_sensor_);
 	LOG_SWITCH("  ", "Charge Switch", this->switches_[0].entity);
 	LOG_SWITCH("  ", "Discharge Switch", this->switches_[1].entity);
+	LOG_NUMBER("  ", "Balance Start Voltage Setting", this->settings_[0].entity);
+	LOG_NUMBER("  ", "Balance Start Difference Setting", this->settings_[1].entity);
 }
 
 void WattCycleBLE::loop() {
@@ -167,6 +175,11 @@ void WattCycleBLE::loop() {
 		this->switch_check_time_ = now;
 		this->queue_.push_back({REG_STATUS});
 	}
+	// After a new setting, read it back.
+	if (this->setting_pending_() && this->queue_.empty() && now - this->setting_check_time_ >= SETTING_CHECK_INTERVAL) {
+		this->setting_check_time_ = now;
+		this->queue_.push_back({REG_CELL_SETTINGS});
+	}
 
 	bool interval_passed = this->update_interval_ != NEVER && now - this->last_poll_ >= this->update_interval_;
 	if (this->queue_.empty() && (this->poll_due_ || interval_passed)) {
@@ -200,7 +213,8 @@ void WattCycleBLE::start_poll_(uint32_t now) {
 		if (this->wants_limits_(LIMIT_CHARGE_HIGH_TEMP, LIMIT_MOS_HIGH_TEMP_RECOVERY)) {
 			this->queue_.push_back({REG_TEMP_LIMITS});
 		}
-		if (this->wants_limits_(LIMIT_BALANCE_START_VOLTAGE, LIMIT_SLEEP_TIMEOUT)) {
+		if (this->wants_limits_(LIMIT_BALANCE_START_VOLTAGE, LIMIT_SLEEP_TIMEOUT) || this->settings_[0].entity != nullptr ||
+		        this->settings_[1].entity != nullptr) {
 			this->queue_.push_back({REG_CELL_SETTINGS});
 		}
 		if (this->wants_limits_(LIMIT_CELL_OVERVOLTAGE, LIMIT_DISCHARGE_CURRENT_2)) {
@@ -249,11 +263,15 @@ void WattCycleBLE::reset_connection_() {
 	this->failed_polls_ = 0;
 	this->active_.reset();
 	this->assembler_.reset();
-	// A switch command must never be sent late, after a reconnect.
+	// A command must never be sent late, after a reconnect.
 	this->queue_.clear();
 	for (auto &item : this->switches_) {
 		item.pending = false;
 	}
+	for (auto &item : this->settings_) {
+		item.pending = false;
+	}
+	this->balance_settings_.reset();
 }
 
 void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -399,8 +417,14 @@ void WattCycleBLE::send_request_(uint32_t now) {
 	Request request = this->queue_.front();
 	this->queue_.pop_front();
 
-	auto frame = request.write ? build_write(this->head_, request.reg, request.value ? 1 : 0)
-	                           : build_read(this->head_, request.reg, request.extended);
+	std::vector<uint8_t> frame;
+	if (!request.write) {
+		frame = build_read(this->head_, request.reg, request.extended);
+	} else if (request.reg == REG_CHARGE_SWITCH || request.reg == REG_DISCHARGE_SWITCH) {
+		frame = build_write(this->head_, request.reg, uint8_t(request.value));
+	} else {
+		frame = build_write_u16(this->head_, request.reg, request.value);
+	}
 	ESP_LOGV(TAG, "TX %s", to_hex(frame.data(), frame.size()).c_str());
 
 	// Leftovers of an earlier reply must not end up in this one.
@@ -468,8 +492,8 @@ void WattCycleBLE::fail_request_(const char *reason) {
 
 	ESP_LOGW(TAG, "Register 0x%04X: %s", request.reg, reason);
 	if (request.write) {
-		// Read the status anyway, so that the switch shows what the battery really did.
-		this->start_switch_check_(request.reg);
+		// Read back anyway, to show what the battery really did.
+		this->start_check_(request.reg);
 		return;
 	}
 	if (request.reg == REG_ANALOG && ++this->failed_polls_ >= MAX_FAILED_POLLS) {
@@ -508,8 +532,8 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 		return;
 	}
 	if (this->active_->write) {
-		ESP_LOGD(TAG, "Switch command accepted");
-		this->start_switch_check_(frame.reg);
+		ESP_LOGD(TAG, "Write to register 0x%04X accepted", frame.reg);
+		this->start_check_(frame.reg);
 		this->finish_request_();
 		return;
 	}
@@ -529,6 +553,7 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 		break;
 	case REG_CELL_SETTINGS:
 		this->handle_limits_(parse_cell_settings(frame.payload));
+		this->handle_cell_settings_(frame);
 		break;
 	case REG_PROTECTION_LIMITS:
 		this->handle_limits_(parse_protection_limits(frame.payload));
@@ -689,24 +714,33 @@ void WattCycleBLE::request_switch(uint16_t reg, bool state) {
 	}
 	ESP_LOGI(TAG, "Turning %s %s", index == 0 ? "charging" : "discharging", ONOFF(state));
 
-	// A newer command replaces an older one that is still waiting.
-	for (auto it = this->queue_.begin(); it != this->queue_.end();) {
-		it = it->write && it->reg == reg ? this->queue_.erase(it) : it + 1;
-	}
-	Request request{reg};
-	request.write = true;
-	request.value = state;
-	this->queue_.push_front(request);
-
+	this->queue_write_(reg, state ? 1 : 0);
 	auto &item = this->switches_[index];
 	item.pending = true;
 	item.target = state;
 	item.deadline = millis() + SWITCH_TIMEOUT;
 }
 
-void WattCycleBLE::start_switch_check_(uint16_t reg) {
-	this->switch_check_time_ = millis();
-	this->switches_[reg == REG_CHARGE_SWITCH ? 0 : 1].deadline = millis() + SWITCH_TIMEOUT;
+void WattCycleBLE::queue_write_(uint16_t reg, uint16_t value) {
+	// A newer command replaces an older one that is still waiting.
+	for (auto it = this->queue_.begin(); it != this->queue_.end();) {
+		it = it->write && it->reg == reg ? this->queue_.erase(it) : it + 1;
+	}
+	Request request{reg};
+	request.write = true;
+	request.value = value;
+	this->queue_.push_front(request);
+}
+
+void WattCycleBLE::start_check_(uint16_t reg) {
+	const uint32_t now = millis();
+	if (reg == REG_CHARGE_SWITCH || reg == REG_DISCHARGE_SWITCH) {
+		this->switch_check_time_ = now;
+		this->switches_[reg == REG_CHARGE_SWITCH ? 0 : 1].deadline = now + SWITCH_TIMEOUT;
+	} else {
+		this->setting_check_time_ = now;
+		this->settings_[reg == REG_BALANCE_START_VOLTAGE ? 0 : 1].deadline = now + SETTING_TIMEOUT;
+	}
 }
 
 void WattCycleBLE::drop_unconfirmed_(uint32_t now) {
@@ -716,6 +750,96 @@ void WattCycleBLE::drop_unconfirmed_(uint32_t now) {
 			ESP_LOGW(TAG, "Switch command could not be confirmed");
 			item.pending = false;
 		}
+	}
+	for (size_t i = 0; i < this->settings_.size(); i++) {
+		auto &item = this->settings_[i];
+		if (item.pending && int32_t(now - item.deadline) >= int32_t(CONFIRM_GRACE)) {
+			ESP_LOGW(TAG, "New setting could not be confirmed");
+			item.pending = false;
+			this->publish_setting_(i);
+		}
+	}
+}
+
+void WattCycleBLE::request_setting(uint16_t reg, float value) {
+	const size_t index = reg == REG_BALANCE_START_VOLTAGE ? 0 : 1;
+	const char *name = index == 0 ? "Balance start voltage" : "Balance start difference";
+	if (!this->authenticated_ || !this->analog_live_ || !this->balance_settings_.has_value()) {
+		ESP_LOGW(TAG, "%s not changed: the battery's present settings are not known", name);
+		this->publish_setting_(index);
+		return;
+	}
+	const SettingValue &present = index == 0 ? this->balance_settings_->start_voltage : this->balance_settings_->start_diff;
+	const float wanted = std::round(index == 0 ? value * 1000.0f : value);  // mV
+	if (!(wanted >= present.minimum && wanted <= present.maximum)) {
+		ESP_LOGW(TAG, "%s not changed: %.0f mV is outside the battery's range of %u to %u mV", name, wanted,
+		         present.minimum, present.maximum);
+		this->publish_setting_(index);
+		return;
+	}
+	auto &item = this->settings_[index];
+	if (!item.pending && uint16_t(wanted) == present.value) {
+		this->publish_setting_(index);
+		return;
+	}
+	ESP_LOGI(TAG, "Changing %s from %u to %.0f mV", name, present.value, wanted);
+	this->queue_write_(reg, uint16_t(wanted));
+	item.pending = true;
+	item.target = uint16_t(wanted);
+	item.deadline = millis() + SETTING_TIMEOUT;
+}
+
+void WattCycleBLE::handle_cell_settings_(const Frame &frame) {
+	BalanceSettings settings;
+	if (!parse_balance_settings(frame.payload, settings)) {
+		if (this->settings_[0].entity != nullptr || this->settings_[1].entity != nullptr) {
+			ESP_LOGW(TAG, "Balance settings can't be changed: the reply has an unknown layout");
+		}
+		this->balance_settings_.reset();
+		return;
+	}
+	this->balance_settings_ = settings;
+
+	const uint32_t now = millis();
+	const uint16_t values[2] = {settings.start_voltage.value, settings.start_diff.value};
+	bool settled = true;
+	for (size_t i = 0; i < 2; i++) {
+		auto &item = this->settings_[i];
+		if (item.pending) {
+			if (values[i] != item.target && int32_t(now - item.deadline) < 0) {
+				settled = false;
+				continue;
+			}
+			item.pending = false;
+			if (values[i] == item.target) {
+				ESP_LOGI(TAG, "Battery confirms %u mV", values[i]);
+			} else {
+				ESP_LOGW(TAG, "Battery kept %u mV instead of %u mV", values[i], item.target);
+			}
+			// Nobody has published these writes, so look for side effects.
+			const uint16_t reg = i == 0 ? REG_BALANCE_START_VOLTAGE : REG_BALANCE_START_DIFF;
+			if (other_settings_changed(this->settings_payload_, frame.payload, reg)) {
+				ESP_LOGW(TAG, "Other settings differ too. Before: %s",
+				         to_hex(this->settings_payload_.data(), this->settings_payload_.size()).c_str());
+				ESP_LOGW(TAG, "After: %s", to_hex(frame.payload.data(), frame.payload.size()).c_str());
+			}
+		}
+		this->publish_setting_(i);
+	}
+	if (settled) {
+		this->settings_payload_ = frame.payload;
+	}
+}
+
+void WattCycleBLE::publish_setting_(size_t index) {
+	auto *entity = this->settings_[index].entity;
+	if (entity == nullptr || !this->balance_settings_.has_value()) {
+		return;
+	}
+	if (index == 0) {
+		entity->publish_state(this->balance_settings_->start_voltage.value / 1000.0f);
+	} else {
+		entity->publish_state(this->balance_settings_->start_diff.value);
 	}
 }
 
@@ -796,6 +920,10 @@ bool WattCycleBLE::wants_limits_(LimitId first, LimitId last) const {
 		}
 	}
 	return false;
+}
+
+bool WattCycleBLE::setting_pending_() const {
+	return this->settings_[0].pending || this->settings_[1].pending;
 }
 
 bool WattCycleBLE::switch_pending_() const {

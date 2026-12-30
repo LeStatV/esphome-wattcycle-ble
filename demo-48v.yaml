@@ -205,6 +205,12 @@ wattcycle_ble:
     hardware_version:
       name: "Rack Hardware Version"
 
+    # Experimental. Read "Balancing settings" in the README before you add these.
+    # balance_start_voltage_number:
+    #   name: "Rack Balance Start Voltage Setting"
+    # balance_start_diff_mv_number:
+    #   name: "Rack Balance Start Difference Setting"
+
     # These switch the battery itself. Turning discharge off cuts the power to
     # everything it feeds, and this ESP32 too if it runs from the battery.
     # charge_switch:

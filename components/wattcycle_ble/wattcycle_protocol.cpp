@@ -72,6 +72,15 @@ std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value) {
 	return frame;
 }
 
+std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value) {
+	std::vector<uint8_t> frame = {
+		head, 0x00, 0x01, FUNC_WRITE, uint8_t(reg >> 8), uint8_t(reg & 0xFF), 0x00, 0x02,
+		uint8_t(value >> 8), uint8_t(value & 0xFF),
+	};
+	append_trailer(frame);
+	return frame;
+}
+
 std::vector<Frame> FrameAssembler::feed(const uint8_t *data, size_t len) {
 	this->buffer_.insert(this->buffer_.end(), data, data + len);
 
@@ -342,19 +351,56 @@ std::vector<LimitValue> parse_protection_limits(const std::vector<uint8_t> &payl
 	return out;
 }
 
+static const size_t POS_SOC = 7;
+static const size_t POS_BALANCE_START_VOLTAGE = 19;
+static const size_t POS_BALANCE_START_DIFF = 25;
+static const size_t POS_SLEEP_TIMEOUT = 31;
+static const size_t POS_MEASURED_CURRENT = 37;
+
 std::vector<LimitValue> parse_cell_settings(const std::vector<uint8_t> &payload) {
 	// One unknown byte, then "value, maximum, minimum" for design capacity, SOC, cell base voltage,
 	// balance start voltage, balance start difference and sleep timeout. This is the order of the
 	// matching write registers 51 to 56.
 	std::vector<LimitValue> out;
-	add_checked(out, LIMIT_BALANCE_START_VOLTAGE, payload, 19, decode_v3, 1.5f, 4.5f);
-	add_checked(out, LIMIT_BALANCE_START_DIFF, payload, 25, decode_plain, 1, 1000);
-	add_checked(out, LIMIT_SLEEP_TIMEOUT, payload, 31, decode_plain, 0, 65535);
+	add_checked(out, LIMIT_BALANCE_START_VOLTAGE, payload, POS_BALANCE_START_VOLTAGE, decode_v3, 1.5f, 4.5f);
+	add_checked(out, LIMIT_BALANCE_START_DIFF, payload, POS_BALANCE_START_DIFF, decode_plain, 1, 1000);
+	add_checked(out, LIMIT_SLEEP_TIMEOUT, payload, POS_SLEEP_TIMEOUT, decode_plain, 0, 65535);
 	// Values from another layout can pass one range check, but hardly all three.
 	if (out.size() != 3) {
 		out.clear();
 	}
 	return out;
+}
+
+static bool read_setting(const std::vector<uint8_t> &payload, size_t pos, SettingValue &out) {
+	out.value = u16(payload, pos);
+	out.maximum = u16(payload, pos + 2);
+	out.minimum = u16(payload, pos + 4);
+	return out.value >= out.minimum && out.value <= out.maximum;
+}
+
+bool parse_balance_settings(const std::vector<uint8_t> &payload, BalanceSettings &out) {
+	out = BalanceSettings();
+	return !parse_cell_settings(payload).empty() &&
+	       read_setting(payload, POS_BALANCE_START_VOLTAGE, out.start_voltage) &&
+	       read_setting(payload, POS_BALANCE_START_DIFF, out.start_diff);
+}
+
+bool other_settings_changed(const std::vector<uint8_t> &before, const std::vector<uint8_t> &after, uint16_t reg) {
+	if (before.size() != after.size()) {
+		return true;
+	}
+	const size_t written = reg == REG_BALANCE_START_VOLTAGE ? POS_BALANCE_START_VOLTAGE : POS_BALANCE_START_DIFF;
+	for (size_t i = 0; i < before.size(); i++) {
+		bool ignored = false;
+		for (size_t pos : {written, POS_SOC, POS_MEASURED_CURRENT}) {
+			ignored = ignored || i == pos || i == pos + 1;
+		}
+		if (!ignored && before[i] != after[i]) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------- text

@@ -3,6 +3,7 @@
 #include "esphome/core/component.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/ble_client/ble_client.h"
+#include "esphome/components/number/number.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -36,6 +37,22 @@ public:
 
 protected:
 	void write_state(bool state) override;
+
+	WattCycleBLE *parent_{nullptr};
+	uint16_t reg_{0};
+};
+
+/// A balancing setting. It is only ever written when someone changes it, and it
+/// shows what the BMS reports afterwards.
+class WattCycleNumber : public number::Number {
+public:
+	void set_parent(WattCycleBLE *parent, uint16_t reg) {
+		this->parent_ = parent;
+		this->reg_ = reg;
+	}
+
+protected:
+	void control(float value) override;
 
 	WattCycleBLE *parent_{nullptr};
 	uint16_t reg_{0};
@@ -196,6 +213,17 @@ public:
 		this->switches_[1].entity = sw;
 	}
 
+	void set_balance_start_voltage_number(WattCycleNumber *number) {
+		number->set_parent(this, REG_BALANCE_START_VOLTAGE);
+		this->settings_[0].entity = number;
+	}
+	void set_balance_start_diff_mv_number(WattCycleNumber *number) {
+		number->set_parent(this, REG_BALANCE_START_DIFF);
+		this->settings_[1].entity = number;
+	}
+
+	/// Used by WattCycleNumber.
+	void request_setting(uint16_t reg, float value);
 	/// Used by WattCycleSwitch.
 	void request_switch(uint16_t reg, bool state);
 
@@ -272,7 +300,7 @@ protected:
 	struct Request {
 		uint16_t reg;
 		bool write{false};
-		bool value{false};
+		uint16_t value{0};
 		bool extended{false};
 		bool diagnostic{false};
 		uint8_t attempts{0};
@@ -301,6 +329,18 @@ protected:
 	std::array<SwitchState, 2> switches_;
 	uint32_t switch_check_time_{0};
 
+	struct SettingState {
+		WattCycleNumber *entity{nullptr};
+		bool pending{false};
+		uint16_t target{0};
+		uint32_t deadline{0};
+	};
+	std::array<SettingState, 2> settings_;
+	uint32_t setting_check_time_{0};
+	// Read during this connection. Without it, nothing is written.
+	std::optional<BalanceSettings> balance_settings_;
+	std::vector<uint8_t> settings_payload_;
+
 	FrameAssembler assembler_;
 
 	// Internal helpers
@@ -320,12 +360,16 @@ protected:
 	void check_availability_(uint32_t now);
 	void clear_analog_();
 	void clear_status_();
-	void start_switch_check_(uint16_t reg);
-	void drop_unconfirmed_(uint32_t now);
 	bool wants_status_() const;
 	bool wants_extension_() const;
 	bool wants_limits_(LimitId first, LimitId last) const;
 	bool switch_pending_() const;
+	bool setting_pending_() const;
+	void queue_write_(uint16_t reg, uint16_t value);
+	void start_check_(uint16_t reg);
+	void drop_unconfirmed_(uint32_t now);
+	void handle_cell_settings_(const Frame &frame);
+	void publish_setting_(size_t index);
 };
 
 }  // namespace wattcycle_ble

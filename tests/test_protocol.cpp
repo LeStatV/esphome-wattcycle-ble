@@ -362,6 +362,38 @@ static void test_limits() {
 	CHECK(parse_cell_settings(cells).empty());
 }
 
+static void test_setting_writes() {
+	// A captured write of the sleep timeout, the only two-byte write anyone has published.
+	auto frame = build_write_u16(HEAD_ALT, 0x0038, 15);
+	CHECK_TEXT(to_hex(frame.data(), frame.size()), "1E00010600380002000FAAF70D");
+	frame = build_write_u16(HEAD_ALT, REG_BALANCE_START_DIFF, 31);
+	CHECK_TEXT(to_hex(frame.data(), 10), "1E00010600370002001F");
+
+	auto before = hex("020c4417700000004d006400000c800dac0af00d480f3c0c80001e01f4000f001eea60000540004bb84032");
+	BalanceSettings settings;
+	CHECK(parse_balance_settings(before, settings));
+	CHECK(settings.start_voltage.value == 3400 && settings.start_voltage.minimum == 3200 &&
+	      settings.start_voltage.maximum == 3900);
+	CHECK(settings.start_diff.value == 30 && settings.start_diff.minimum == 15 && settings.start_diff.maximum == 500);
+
+	auto after = before;
+	after[26] = 31;  // the setting itself
+	after[8] = 76;   // SOC
+	after[38] ^= 1;  // measured current
+	CHECK(!other_settings_changed(before, after, REG_BALANCE_START_DIFF));
+	CHECK(other_settings_changed(before, after, REG_BALANCE_START_VOLTAGE));
+	after[32] ^= 1;  // sleep timeout
+	CHECK(other_settings_changed(before, after, REG_BALANCE_START_DIFF));
+
+	// Nothing may be written if a value contradicts its own range, or the reply is cut short.
+	auto wrong = before;
+	wrong[30] = 40;
+	CHECK(!parse_balance_settings(wrong, settings));
+	for (size_t size = 0; size < 31; size++) {
+		CHECK(!parse_balance_settings({before.begin(), before.begin() + size}, settings));
+	}
+}
+
 static void test_product_forms() {
 	ProductData product;
 	std::vector<uint8_t> payload(112, 0);
@@ -387,6 +419,7 @@ int main() {
 	test_extension();
 	test_status_flags();
 	test_limits();
+	test_setting_writes();
 	test_product_forms();
 	printf("%s\n", failures == 0 ? "all tests passed" : "tests failed");
 	return failures == 0 ? 0 : 1;
