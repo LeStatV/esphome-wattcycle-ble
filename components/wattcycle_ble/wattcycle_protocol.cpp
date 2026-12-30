@@ -36,6 +36,25 @@ std::string to_hex(const uint8_t *data, size_t len) {
 	return out;
 }
 
+bool hide_text(std::vector<uint8_t> &payload) {
+	auto is_text = [](uint8_t c) {
+		return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_';
+	};
+	bool found = false;
+	for (size_t start = 0; start < payload.size();) {
+		size_t end = start;
+		while (end < payload.size() && is_text(payload[end])) {
+			end++;
+		}
+		if (end - start >= 8) {
+			std::fill(payload.begin() + start, payload.begin() + end, 0);
+			found = true;
+		}
+		start = end + 1;
+	}
+	return found;
+}
+
 // ---------------------------------------------------------------- frames
 
 static void append_trailer(std::vector<uint8_t> &frame) {
@@ -67,6 +86,15 @@ std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended) {
 std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value) {
 	std::vector<uint8_t> frame = {
 		head, 0x00, 0x01, FUNC_WRITE, uint8_t(reg >> 8), uint8_t(reg & 0xFF), 0x00, 0x01, value,
+	};
+	append_trailer(frame);
+	return frame;
+}
+
+std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value) {
+	std::vector<uint8_t> frame = {
+		head, 0x00, 0x01, FUNC_WRITE, uint8_t(reg >> 8), uint8_t(reg & 0xFF),
+		0x00, 0x02, uint8_t(value >> 8), uint8_t(value & 0xFF),
 	};
 	append_trailer(frame);
 	return frame;

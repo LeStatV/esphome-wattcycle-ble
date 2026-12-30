@@ -38,6 +38,9 @@ static const uint16_t REG_ACTIVE_BALANCE_MODE = 0x01FD;
 static const uint16_t REG_ACTIVE_BALANCE_START_DIFF = 0x01FE;
 static const uint16_t REG_ACTIVE_BALANCE_STOP_VOLTAGE = 0x01FF;
 static const uint16_t REG_ACTIVE_BALANCE_CURRENT = 0x0200;
+// Unknown registers around the live readings. Only the diagnostics read them, to look for values
+// that no project has described, such as the balancing current.
+static const uint16_t UNKNOWN_REGISTERS[] = {0x008E, 0x008F, 0x0090, 0x0091, 0x0093, 0x0094, 0x0095};
 
 static const size_t FRAME_OVERHEAD = 11;  // 8 header + 2 CRC + 1 tail
 static const size_t MAX_PAYLOAD = 512;
@@ -46,12 +49,17 @@ static const uint8_t MAX_TEMPERATURES = 32;
 
 uint16_t crc16(const uint8_t *data, size_t len);
 std::string to_hex(const uint8_t *data, size_t len);
+/// Zeroes text of eight or more letters and digits, which may be a serial number. Returns true if
+/// there was any.
+bool hide_text(std::vector<uint8_t> &payload);
 
 /// Read request. `extended` uses the newer request form with an info block. Newer
 /// firmware may need it before it sends the health and balancing fields of REG_ANALOG.
 std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended = false);
 /// One-byte write, as used by the charge and discharge switches.
 std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value);
+/// Two-byte write, as used by the settings.
+std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value);
 
 struct Frame {
 	uint8_t version{0};

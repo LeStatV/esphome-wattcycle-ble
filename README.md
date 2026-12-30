@@ -163,12 +163,34 @@ A limit whose value or range makes no sense stays unknown, because the firmware 
 Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_10016SW11L0829`:
 
 - **Works over Bluetooth:** which cells are balancing.
-- **Not sent:** the balancing current and the state of health. The live reply has 60 bytes and ends at SOC, in both request forms. The battery's own display does show the current.
+- **Not found:** the balancing current and the state of health. The live reply has 60 bytes and ends at SOC, in both request forms. The app expects the balancing current further on in that same reply, so it can't show it for this battery either. The battery's own display does show the current.
 - **A separate setting:** the display had "Opening Voltage Difference On" at 10 mV while `balance_start_diff_mv` read 19 mV. So `balance_start_diff_mv` doesn't show what the active balancer uses.
-- **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2.
+- **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2. The app reads their present values from a longer register 50 reply. This battery's has 43 bytes and stops before them.
 - **Not in the other settings either:** changing the difference and the current on the display changed none of the settings replies that this component knows (registers 1, 30, 50 and 70). The 3.0 A at the end of register 50 is therefore not the display's "Current Setting", although that also read 3.0 A before.
+- **What the app does:** WattCycle's Android app 26.1.0 writes the start difference to register 510 and the stop voltage to 511, both as volts x 1000 in two bytes. It offers a page for the stop voltage only when the firmware starts with `1001` and the battery reports protocol version 4. This battery's replies carry version 0, so it may not take these commands at all.
 
-This component doesn't write to registers 509 to 512. Their format isn't published, and there is no known way to check what the BMS did with a value.
+## Balancer test (this branch only)
+
+`balance_test_button` sends one command that sets the active balancer's start difference to 12 mV. It is there to find out whether the battery takes the command. **It has never been tried on a battery.**
+
+```yaml
+external_components:
+  - source: github://LeStatV/esphome-wattcycle-ble@balance-test
+    refresh: 0s
+
+wattcycle_ble:
+  - ble_client_id: wattcycle_ble_client_batt1
+    diagnostics: true
+    balance_test_button:
+      name: "BATT1 Balancer Test 12 mV"
+```
+
+- One press sends one command. Nothing is sent at start-up, after a reconnect or a second time, and a press is ignored while the battery is not connected.
+- The log shows the command, the raw answer and the result in lines that start with `Balancer test:`. An accepted command doesn't prove that the value changed: only the battery's display shows that. If the display already shows 12 mV, set another value there first.
+- To undo it, set the old value on the display.
+- With `diagnostics`, the settings are read again after a press, and any that changed is logged. The start-up log also asks for registers 142 to 145 and 147 to 149, which nobody has described, to look for the balancing current. Text in replies is left out of the log, because it could be a serial number.
+
+This component doesn't write to registers 509, 511 and 512.
 
 # First test
 
@@ -181,7 +203,7 @@ These lines contain no serial number. The `Product serial` line does, so leave t
 
 # Left out on purpose
 
-- Changing protection limits or balancing settings ([why](#packs-with-an-active-balancer)), factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
+- Changing protection limits or balancing settings, apart from the [balancer test](#balancer-test-this-branch-only) ([why](#packs-with-an-active-balancer)), factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
 - Two time values in the health block (time until sleep, emergency time) and the heater, because their meaning is unclear.
 
 # Development

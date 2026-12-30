@@ -117,6 +117,13 @@ static void test_requests() {
 	CHECK_TEXT(to_hex(build_write(HEAD_ALT, REG_DISCHARGE_SWITCH, 1).data(), 12), "1E000106008300010122720D");
 	CHECK_TEXT(to_hex(build_write(HEAD_STD, REG_DISCHARGE_SWITCH, 1).data(), 12), "7E000106008300010120DA0D");
 
+	// Two-byte writes that the app sent to a 12 V pack [B]: sleep timeout and cell overvoltage limit.
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, 0x0038, 15).data(), 13), "1E00010600380002000FAAF70D");
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, 0x0047, 3650).data(), 13), "1E000106004700020E4235260D");
+	// The balancer test, never seen from the app.
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, REG_ACTIVE_BALANCE_START_DIFF, 12).data(), 13),
+	           "1E00010601FE0002000C6B3E0D");
+
 	// Layout from the protocol notes of [Q]; no capture of it exists.
 	auto extended = build_read(HEAD_ALT, REG_ANALOG, true);
 	CHECK(extended.size() == 18);
@@ -383,8 +390,20 @@ static void test_product_forms() {
 	CHECK(!parse_product(payload, product));
 }
 
+static void test_hide_text() {
+	std::vector<uint8_t> payload = {0x01, 'A', 'B', '1', '2', '3', '4', '5', '6', 0x00, 'W', 'C', 0x0D};
+	CHECK(hide_text(payload));
+	CHECK_TEXT(to_hex(payload.data(), payload.size()), "010000000000000000005743" "0D");
+	CHECK(!hide_text(payload));
+	payload.assign(8, '7');
+	CHECK(hide_text(payload));
+	payload.clear();
+	CHECK(!hide_text(payload));
+}
+
 int main() {
 	test_requests();
+	test_hide_text();
 	test_frames();
 	test_16_cells();
 	test_firmware_1x();

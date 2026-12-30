@@ -1,6 +1,13 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import binary_sensor, ble_client, sensor, switch, text_sensor
+from esphome.components import (
+    binary_sensor,
+    ble_client,
+    button,
+    sensor,
+    switch,
+    text_sensor,
+)
 from esphome.const import (
     CONF_ID,
     CONF_RESTORE_MODE,
@@ -16,6 +23,7 @@ from esphome.const import (
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_DURATION,
     DEVICE_CLASS_PROBLEM,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
@@ -23,7 +31,7 @@ from esphome.const import (
 )
 
 DEPENDENCIES = ["ble_client"]
-AUTO_LOAD = ["binary_sensor", "sensor", "switch", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "button", "sensor", "switch", "text_sensor"]
 MULTI_CONF = True
 
 wattcycle_ble_ns = cg.esphome_ns.namespace("wattcycle_ble")
@@ -33,6 +41,9 @@ WattCycleBLE = wattcycle_ble_ns.class_(
     ble_client.BLEClientNode,
 )
 WattCycleSwitch = wattcycle_ble_ns.class_("WattCycleSwitch", switch.Switch)
+WattCycleBalanceTestButton = wattcycle_ble_ns.class_(
+    "WattCycleBalanceTestButton", button.Button
+)
 
 CONF_WATTCYCLE_BLE_ID = "wattcycle_ble_id"
 CONF_UPDATE_INTERVAL = "update_interval"
@@ -66,6 +77,7 @@ CONF_BALANCE_CURRENT = "balance_current"
 CONF_CELLS_BALANCING = "cells_balancing"
 CONF_CHARGE_SWITCH = "charge_switch"
 CONF_DISCHARGE_SWITCH = "discharge_switch"
+CONF_BALANCE_TEST_BUTTON = "balance_test_button"
 
 NEVER_MS = 0xFFFFFFFF
 
@@ -299,6 +311,10 @@ CONFIG_SCHEMA = cv.Schema(
         ),
         cv.Optional(CONF_CHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
         cv.Optional(CONF_DISCHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
+        cv.Optional(CONF_BALANCE_TEST_BUTTON): button.button_schema(
+            WattCycleBalanceTestButton,
+            entity_category=ENTITY_CATEGORY_CONFIG,
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -431,3 +447,7 @@ async def to_code(config):
         if key in config:
             sw = await switch.new_switch(config[key])
             cg.add(getattr(var, f"set_{key}")(sw))
+
+    if CONF_BALANCE_TEST_BUTTON in config:
+        btn = await button.new_button(config[CONF_BALANCE_TEST_BUTTON])
+        cg.add(btn.set_parent(var))

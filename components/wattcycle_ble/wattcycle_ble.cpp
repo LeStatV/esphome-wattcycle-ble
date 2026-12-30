@@ -22,6 +22,8 @@ static const uint32_t SWITCH_CHECK_INTERVAL = 500;
 static const uint32_t SWITCH_TIMEOUT = 6000;
 static const uint32_t CONFIRM_GRACE = 5000;
 static const uint32_t DIAGNOSTICS_INTERVAL = 30000;
+static const uint32_t TEST_TIMEOUT = 5000;
+static const uint16_t TEST_START_DIFF_MV = 12;
 static const uint32_t NEVER = UINT32_MAX;
 
 static void publish(sensor::Sensor *sensor, float value) {
@@ -69,6 +71,10 @@ static void invalidate(binary_sensor::BinarySensor *sensor) {
 
 void WattCycleSwitch::write_state(bool state) {
 	this->parent_->request_switch(this->reg_, state);
+}
+
+void WattCycleBalanceTestButton::press_action() {
+	this->parent_->request_balance_test();
 }
 
 void WattCycleBLE::setup() {
@@ -155,7 +161,7 @@ void WattCycleBLE::loop() {
 
 	uint32_t now = millis();
 	if (this->active_.has_value()) {
-		if (now - this->request_time_ >= REQUEST_TIMEOUT) {
+		if (now - this->request_time_ >= (this->active_->test ? TEST_TIMEOUT : REQUEST_TIMEOUT)) {
 			this->handle_timeout_();
 		}
 		return;
@@ -238,6 +244,9 @@ void WattCycleBLE::queue_diagnostics_(uint32_t now) {
 		                    }) {
 			add(reg, false);
 		}
+		for (uint16_t reg : UNKNOWN_REGISTERS) {
+			add(reg, false);
+		}
 	} else if (this->diagnostics_queue_.empty() && now - this->diagnostics_time_ >= DIAGNOSTICS_INTERVAL) {
 		this->diagnostics_time_ = now;
 		for (const auto &item : this->diagnostics_seen_) {
@@ -265,12 +274,15 @@ void WattCycleBLE::log_diagnostics_(const Frame &frame) {
 	} else if (this->diagnostics_seen_.count(frame.reg) != 0 && !extended) {
 		return;  // refused this time
 	}
-	ESP_LOGW(TAG, "Diagnostics: register 0x%04X%s %s, function 0x%02X version %u, %zu bytes", frame.reg, note,
-	         extended ? "newer form" : "older form", frame.function, frame.version, frame.payload.size());
+	std::vector<uint8_t> payload = frame.payload;
+	const bool hidden = hide_text(payload);
+	ESP_LOGW(TAG, "Diagnostics: register 0x%04X%s %s, function 0x%02X version %u, %zu bytes%s", frame.reg, note,
+	         extended ? "newer form" : "older form", frame.function, frame.version, payload.size(),
+	         hidden ? ", text left out" : "");
 	// Short lines, because the logger cuts long ones.
-	for (size_t pos = 0; pos < frame.payload.size(); pos += 32) {
-		size_t size = std::min<size_t>(32, frame.payload.size() - pos);
-		ESP_LOGW(TAG, "  %3zu: %s", pos, to_hex(frame.payload.data() + pos, size).c_str());
+	for (size_t pos = 0; pos < payload.size(); pos += 32) {
+		size_t size = std::min<size_t>(32, payload.size() - pos);
+		ESP_LOGW(TAG, "  %3zu: %s", pos, to_hex(payload.data() + pos, size).c_str());
 	}
 }
 
@@ -387,6 +399,9 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		}
 
 		ESP_LOGV(TAG, "NOTIFY %s", to_hex(param->notify.value, param->notify.value_len).c_str());
+		if (this->active_.has_value() && this->active_->test) {
+			ESP_LOGW(TAG, "Balancer test: received %s", to_hex(param->notify.value, param->notify.value_len).c_str());
+		}
 		for (const auto &frame : this->assembler_.feed(param->notify.value, param->notify.value_len)) {
 			this->handle_frame_(frame);
 		}
@@ -440,9 +455,13 @@ void WattCycleBLE::send_request_(uint32_t now) {
 	Request request = this->queue_.front();
 	this->queue_.pop_front();
 
-	auto frame = request.write ? build_write(this->head_, request.reg, request.value ? 1 : 0)
-	                           : build_read(this->head_, request.reg, request.extended);
+	auto frame = request.test    ? build_write_u16(this->head_, request.reg, TEST_START_DIFF_MV)
+	             : request.write ? build_write(this->head_, request.reg, request.value ? 1 : 0)
+	                             : build_read(this->head_, request.reg, request.extended);
 	ESP_LOGV(TAG, "TX %s", to_hex(frame.data(), frame.size()).c_str());
+	if (request.test) {
+		ESP_LOGW(TAG, "Balancer test: sending %s", to_hex(frame.data(), frame.size()).c_str());
+	}
 
 	// Leftovers of an earlier reply must not end up in this one.
 	this->assembler_.reset();
@@ -465,6 +484,11 @@ void WattCycleBLE::send_request_(uint32_t now) {
 
 void WattCycleBLE::handle_timeout_() {
 	Request request = *this->active_;
+	if (request.test) {
+		// Not sent again: the battery may have taken it without answering.
+		this->finish_balance_test_("no reply");
+		return;
+	}
 	request.attempts++;
 
 	if (request.diagnostic) {
@@ -540,6 +564,10 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 	if (!this->head_confirmed_) {
 		ESP_LOGD(TAG, "Battery answers to head 0x%02X", this->head_);
 		this->head_confirmed_ = true;
+	}
+	if (this->active_->test) {
+		this->finish_balance_test_(frame.is_error() ? "refused by the battery" : "accepted by the battery");
+		return;
 	}
 	if (this->active_->diagnostic) {
 		this->log_diagnostics_(frame);
@@ -740,6 +768,35 @@ void WattCycleBLE::request_switch(uint16_t reg, bool state) {
 	item.pending = true;
 	item.target = state;
 	item.deadline = millis() + SWITCH_TIMEOUT;
+}
+
+void WattCycleBLE::request_balance_test() {
+	// Only act on a battery that is answering right now.
+	if (!this->authenticated_ || !this->head_confirmed_ || !this->analog_live_ ||
+	        this->node_state != espbt::ClientState::ESTABLISHED) {
+		ESP_LOGW(TAG, "Balancer test: battery is not connected, nothing sent");
+		return;
+	}
+	bool waiting = this->active_.has_value() && this->active_->test;
+	for (const auto &item : this->queue_) {
+		waiting = waiting || item.test;
+	}
+	if (waiting) {
+		ESP_LOGW(TAG, "Balancer test: still waiting for the last press");
+		return;
+	}
+	Request request{REG_ACTIVE_BALANCE_START_DIFF};
+	request.write = true;
+	request.test = true;
+	this->queue_.push_front(request);
+}
+
+void WattCycleBLE::finish_balance_test_(const char *result) {
+	this->finish_request_();
+	ESP_LOGW(TAG, "Balancer test: %s. Only the battery's display shows if the start difference is now %u mV", result,
+	         TEST_START_DIFF_MV);
+	// Read the settings again soon, so that the diagnostics show any that changed.
+	this->diagnostics_time_ = millis() - DIAGNOSTICS_INTERVAL;
 }
 
 void WattCycleBLE::start_switch_check_(uint16_t reg) {

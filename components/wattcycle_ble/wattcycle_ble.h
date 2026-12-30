@@ -3,6 +3,7 @@
 #include "esphome/core/component.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/ble_client/ble_client.h"
+#include "esphome/components/button/button.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -40,6 +41,19 @@ protected:
 
 	WattCycleBLE *parent_{nullptr};
 	uint16_t reg_{0};
+};
+
+/// Writes the active balancer's start difference once per press. A test: see the README.
+class WattCycleBalanceTestButton : public button::Button {
+public:
+	void set_parent(WattCycleBLE *parent) {
+		this->parent_ = parent;
+	}
+
+protected:
+	void press_action() override;
+
+	WattCycleBLE *parent_{nullptr};
 };
 
 class WattCycleBLE : public Component, public ble_client::BLEClientNode {
@@ -200,6 +214,8 @@ public:
 
 	/// Used by WattCycleSwitch.
 	void request_switch(uint16_t reg, bool state);
+	/// Used by WattCycleBalanceTestButton. Sends one write, and never sends it again by itself.
+	void request_balance_test();
 
 protected:
 	// Non-blocking delays used after GATT operations.
@@ -277,6 +293,7 @@ protected:
 		bool value{false};
 		bool extended{false};
 		bool diagnostic{false};
+		bool test{false};  // the balancer test
 		uint8_t attempts{0};
 	};
 	std::deque<Request> queue_;
@@ -328,6 +345,7 @@ protected:
 	void clear_analog_();
 	void clear_status_();
 	void start_switch_check_(uint16_t reg);
+	void finish_balance_test_(const char *result);
 	void drop_unconfirmed_(uint32_t now);
 	bool wants_status_() const;
 	bool wants_extension_() const;
