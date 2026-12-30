@@ -205,6 +205,12 @@ wattcycle_ble:
     hardware_version:
       name: "Rack Hardware Version"
 
+    # These change settings of the active balancer. Read "Active balancer settings" in the README first.
+    # active_balance_start_diff:
+    #   name: "Rack Active Balancer Start Difference"
+    # active_balance_stop_voltage:
+    #   name: "Rack Active Balancer Stop Voltage"
+
     # These switch the battery itself. Turning discharge off cuts the power to
     # everything it feeds, and this ESP32 too if it runs from the battery.
     # charge_switch:

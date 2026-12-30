@@ -120,7 +120,12 @@ static void test_requests() {
 	// Two-byte writes that the app sent to a 12 V pack [B]: sleep timeout and cell overvoltage limit.
 	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, 0x0038, 15).data(), 13), "1E00010600380002000FAAF70D");
 	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, 0x0047, 3650).data(), 13), "1E000106004700020E4235260D");
-	// The balancer test, never seen from the app.
+	// Accepted by a 48 V rack pack with firmware 1001_10016SW11L0829.
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_STD, REG_ACTIVE_BALANCE_START_DIFF, 12).data(), 13),
+	           "7E00010601FE0002000CD53D0D");
+	Frame setting_ack = one("7E00010601FE00007E2F0D");
+	CHECK(!setting_ack.is_error() && setting_ack.reg == REG_ACTIVE_BALANCE_START_DIFF && setting_ack.payload.empty());
+	// Same form, not seen in any capture.
 	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, REG_ACTIVE_BALANCE_START_DIFF, 12).data(), 13),
 	           "1E00010601FE0002000C6B3E0D");
 

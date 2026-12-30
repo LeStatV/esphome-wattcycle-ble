@@ -38,9 +38,6 @@ static const uint16_t REG_ACTIVE_BALANCE_MODE = 0x01FD;
 static const uint16_t REG_ACTIVE_BALANCE_START_DIFF = 0x01FE;
 static const uint16_t REG_ACTIVE_BALANCE_STOP_VOLTAGE = 0x01FF;
 static const uint16_t REG_ACTIVE_BALANCE_CURRENT = 0x0200;
-// Unknown registers around the live readings. Only the diagnostics read them, to look for values
-// that no project has described, such as the balancing current.
-static const uint16_t UNKNOWN_REGISTERS[] = {0x008E, 0x008F, 0x0090, 0x0091, 0x0093, 0x0094, 0x0095};
 
 static const size_t FRAME_OVERHEAD = 11;  // 8 header + 2 CRC + 1 tail
 static const size_t MAX_PAYLOAD = 512;

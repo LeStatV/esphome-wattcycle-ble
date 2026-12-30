@@ -22,8 +22,8 @@ static const uint32_t SWITCH_CHECK_INTERVAL = 500;
 static const uint32_t SWITCH_TIMEOUT = 6000;
 static const uint32_t CONFIRM_GRACE = 5000;
 static const uint32_t DIAGNOSTICS_INTERVAL = 30000;
-static const uint32_t TEST_TIMEOUT = 5000;
-static const uint16_t TEST_START_DIFF_MV = 12;
+static const uint32_t SETTING_TIMEOUT = 5000;
+static const uint32_t SETTING_MAX_WAIT = 8000;
 static const uint32_t NEVER = UINT32_MAX;
 
 static void publish(sensor::Sensor *sensor, float value) {
@@ -73,8 +73,23 @@ void WattCycleSwitch::write_state(bool state) {
 	this->parent_->request_switch(this->reg_, state);
 }
 
-void WattCycleBalanceTestButton::press_action() {
-	this->parent_->request_balance_test();
+void WattCycleNumber::control(float value) {
+	// Published only once the BMS accepts it.
+	this->parent_->request_setting(this, value);
+}
+
+uint16_t WattCycleNumber::to_raw(float value) const {
+	return uint16_t(std::lround(value * this->scale_));
+}
+
+void WattCycleNumber::accepted(uint16_t raw) {
+	this->publish_state(raw / this->scale_);
+}
+
+void WattCycleNumber::set_unknown() {
+	if (this->has_state() && !std::isnan(this->state)) {
+		this->publish_state(NAN);
+	}
 }
 
 void WattCycleBLE::setup() {
@@ -161,7 +176,7 @@ void WattCycleBLE::loop() {
 
 	uint32_t now = millis();
 	if (this->active_.has_value()) {
-		if (now - this->request_time_ >= (this->active_->test ? TEST_TIMEOUT : REQUEST_TIMEOUT)) {
+		if (now - this->request_time_ >= (this->active_->number != nullptr ? SETTING_TIMEOUT : REQUEST_TIMEOUT)) {
 			this->handle_timeout_();
 		}
 		return;
@@ -244,9 +259,6 @@ void WattCycleBLE::queue_diagnostics_(uint32_t now) {
 		                    }) {
 			add(reg, false);
 		}
-		for (uint16_t reg : UNKNOWN_REGISTERS) {
-			add(reg, false);
-		}
 	} else if (this->diagnostics_queue_.empty() && now - this->diagnostics_time_ >= DIAGNOSTICS_INTERVAL) {
 		this->diagnostics_time_ = now;
 		for (const auto &item : this->diagnostics_seen_) {
@@ -300,9 +312,10 @@ void WattCycleBLE::reset_connection_() {
 	this->poll_due_ = false;
 	this->settings_due_ = true;
 	this->failed_polls_ = 0;
+	this->forget_settings_();
 	this->active_.reset();
 	this->assembler_.reset();
-	// A switch command must never be sent late, after a reconnect.
+	// A command must never be sent late, after a reconnect.
 	this->queue_.clear();
 	for (auto &item : this->switches_) {
 		item.pending = false;
@@ -399,8 +412,8 @@ void WattCycleBLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
 		}
 
 		ESP_LOGV(TAG, "NOTIFY %s", to_hex(param->notify.value, param->notify.value_len).c_str());
-		if (this->active_.has_value() && this->active_->test) {
-			ESP_LOGW(TAG, "Balancer test: received %s", to_hex(param->notify.value, param->notify.value_len).c_str());
+		if (this->active_.has_value() && this->active_->number != nullptr) {
+			ESP_LOGW(TAG, "Balancer setting: received %s", to_hex(param->notify.value, param->notify.value_len).c_str());
 		}
 		for (const auto &frame : this->assembler_.feed(param->notify.value, param->notify.value_len)) {
 			this->handle_frame_(frame);
@@ -454,13 +467,17 @@ void WattCycleBLE::authenticate_() {
 void WattCycleBLE::send_request_(uint32_t now) {
 	Request request = this->queue_.front();
 	this->queue_.pop_front();
+	if (request.number != nullptr && now - request.queued >= SETTING_MAX_WAIT) {
+		ESP_LOGW(TAG, "Balancer setting: %s waited too long, nothing sent", request.number->label());
+		return;
+	}
 
-	auto frame = request.test    ? build_write_u16(this->head_, request.reg, TEST_START_DIFF_MV)
-	             : request.write ? build_write(this->head_, request.reg, request.value ? 1 : 0)
-	                             : build_read(this->head_, request.reg, request.extended);
+	auto frame = request.number != nullptr ? build_write_u16(this->head_, request.reg, request.raw)
+	             : request.write           ? build_write(this->head_, request.reg, request.value ? 1 : 0)
+	                                       : build_read(this->head_, request.reg, request.extended);
 	ESP_LOGV(TAG, "TX %s", to_hex(frame.data(), frame.size()).c_str());
-	if (request.test) {
-		ESP_LOGW(TAG, "Balancer test: sending %s", to_hex(frame.data(), frame.size()).c_str());
+	if (request.number != nullptr) {
+		ESP_LOGW(TAG, "Balancer setting: sending %s", to_hex(frame.data(), frame.size()).c_str());
 	}
 
 	// Leftovers of an earlier reply must not end up in this one.
@@ -477,16 +494,20 @@ void WattCycleBLE::send_request_(uint32_t now) {
 	                  ESP_GATT_WRITE_TYPE_NO_RSP,
 	                  ESP_GATT_AUTH_REQ_NONE);
 	if (status != ESP_OK) {
-		// The timeout sends it again.
 		ESP_LOGW(TAG, "Failed to send request for register 0x%04X: %d", request.reg, status);
+		if (request.number != nullptr) {
+			this->finish_setting_(false, "not sent");
+		}
+		// Otherwise the timeout sends it again.
 	}
 }
 
 void WattCycleBLE::handle_timeout_() {
 	Request request = *this->active_;
-	if (request.test) {
+	if (request.number != nullptr) {
 		// Not sent again: the battery may have taken it without answering.
-		this->finish_balance_test_("no reply");
+		request.number->set_unknown();
+		this->finish_setting_(false, "no reply, so the value is unknown");
 		return;
 	}
 	request.attempts++;
@@ -565,8 +586,8 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 		ESP_LOGD(TAG, "Battery answers to head 0x%02X", this->head_);
 		this->head_confirmed_ = true;
 	}
-	if (this->active_->test) {
-		this->finish_balance_test_(frame.is_error() ? "refused by the battery" : "accepted by the battery");
+	if (this->active_->number != nullptr) {
+		this->finish_setting_(!frame.is_error(), frame.is_error() ? "refused by the battery" : "accepted by the battery");
 		return;
 	}
 	if (this->active_->diagnostic) {
@@ -770,33 +791,46 @@ void WattCycleBLE::request_switch(uint16_t reg, bool state) {
 	item.deadline = millis() + SWITCH_TIMEOUT;
 }
 
-void WattCycleBLE::request_balance_test() {
+void WattCycleBLE::request_setting(WattCycleNumber *number, float value) {
 	// Only act on a battery that is answering right now.
 	if (!this->authenticated_ || !this->head_confirmed_ || !this->analog_live_ ||
 	        this->node_state != espbt::ClientState::ESTABLISHED) {
-		ESP_LOGW(TAG, "Balancer test: battery is not connected, nothing sent");
+		ESP_LOGW(TAG, "Balancer setting: battery is not connected, nothing sent");
 		return;
 	}
-	bool waiting = this->active_.has_value() && this->active_->test;
-	for (const auto &item : this->queue_) {
-		waiting = waiting || item.test;
+	// A newer value replaces an older one that is still waiting.
+	for (auto it = this->queue_.begin(); it != this->queue_.end();) {
+		it = it->number == number ? this->queue_.erase(it) : it + 1;
 	}
-	if (waiting) {
-		ESP_LOGW(TAG, "Balancer test: still waiting for the last press");
-		return;
-	}
-	Request request{REG_ACTIVE_BALANCE_START_DIFF};
+	Request request{number->get_register()};
 	request.write = true;
-	request.test = true;
+	request.number = number;
+	request.raw = number->to_raw(value);
+	request.queued = millis();
 	this->queue_.push_front(request);
 }
 
-void WattCycleBLE::finish_balance_test_(const char *result) {
+void WattCycleBLE::finish_setting_(bool accepted, const char *result) {
+	const Request request = *this->active_;
 	this->finish_request_();
-	ESP_LOGW(TAG, "Balancer test: %s. Only the battery's display shows if the start difference is now %u mV", result,
-	         TEST_START_DIFF_MV);
-	// Read the settings again soon, so that the diagnostics show any that changed.
-	this->diagnostics_time_ = millis() - DIAGNOSTICS_INTERVAL;
+	ESP_LOGW(TAG, "Balancer setting: %s to %u mV: %s", request.number->label(), request.raw, result);
+	if (accepted) {
+		request.number->accepted(request.raw);
+		// Read the settings again soon, so that the diagnostics show any that changed.
+		this->diagnostics_time_ = millis() - DIAGNOSTICS_INTERVAL;
+	}
+}
+
+void WattCycleBLE::forget_settings_() {
+	if (this->active_.has_value() && this->active_->number != nullptr) {
+		this->active_->number->set_unknown();
+		ESP_LOGW(TAG, "Balancer setting: connection lost before the reply, so the value is unknown");
+	}
+	for (const auto &item : this->queue_) {
+		if (item.number != nullptr) {
+			ESP_LOGW(TAG, "Balancer setting: connection lost, nothing sent");
+		}
+	}
 }
 
 void WattCycleBLE::start_switch_check_(uint16_t reg) {

@@ -3,13 +3,14 @@ import esphome.config_validation as cv
 from esphome.components import (
     binary_sensor,
     ble_client,
-    button,
+    number,
     sensor,
     switch,
     text_sensor,
 )
 from esphome.const import (
     CONF_ID,
+    CONF_MODE,
     CONF_RESTORE_MODE,
     UNIT_VOLT,
     UNIT_AMPERE,
@@ -31,7 +32,7 @@ from esphome.const import (
 )
 
 DEPENDENCIES = ["ble_client"]
-AUTO_LOAD = ["binary_sensor", "button", "sensor", "switch", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "number", "sensor", "switch", "text_sensor"]
 MULTI_CONF = True
 
 wattcycle_ble_ns = cg.esphome_ns.namespace("wattcycle_ble")
@@ -41,9 +42,7 @@ WattCycleBLE = wattcycle_ble_ns.class_(
     ble_client.BLEClientNode,
 )
 WattCycleSwitch = wattcycle_ble_ns.class_("WattCycleSwitch", switch.Switch)
-WattCycleBalanceTestButton = wattcycle_ble_ns.class_(
-    "WattCycleBalanceTestButton", button.Button
-)
+WattCycleNumber = wattcycle_ble_ns.class_("WattCycleNumber", number.Number)
 
 CONF_WATTCYCLE_BLE_ID = "wattcycle_ble_id"
 CONF_UPDATE_INTERVAL = "update_interval"
@@ -77,7 +76,6 @@ CONF_BALANCE_CURRENT = "balance_current"
 CONF_CELLS_BALANCING = "cells_balancing"
 CONF_CHARGE_SWITCH = "charge_switch"
 CONF_DISCHARGE_SWITCH = "discharge_switch"
-CONF_BALANCE_TEST_BUTTON = "balance_test_button"
 
 NEVER_MS = 0xFFFFFFFF
 
@@ -181,6 +179,37 @@ MOSFET_SWITCH_SCHEMA = cv.All(
     ),
     _reject_restore,
 )
+
+
+def _active_balance_schema(unit):
+    return number.number_schema(
+        WattCycleNumber,
+        unit_of_measurement=unit,
+        device_class=DEVICE_CLASS_VOLTAGE,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+    ).extend(
+        {
+            # A slider is too easy to move by accident.
+            cv.Optional(CONF_MODE, default="BOX"): cv.enum(
+                number.NUMBER_MODES, upper=True
+            )
+        }
+    )
+
+
+# Settings of the active balancer: YAML key -> (schema, range).
+ACTIVE_BALANCE_SETTINGS = {
+    # The range that the battery's own display offers.
+    "active_balance_start_diff": (
+        _active_balance_schema("mV"),
+        {"min_value": 5, "max_value": 50, "step": 1},
+    ),
+    # From the factory value to the highest one that an owner is known to use.
+    "active_balance_stop_voltage": (
+        _active_balance_schema(UNIT_VOLT),
+        {"min_value": 2.0, "max_value": 3.45, "step": 0.01},
+    ),
+}
 
 CONFIG_SCHEMA = cv.Schema(
     {
@@ -311,10 +340,10 @@ CONFIG_SCHEMA = cv.Schema(
         ),
         cv.Optional(CONF_CHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
         cv.Optional(CONF_DISCHARGE_SWITCH): MOSFET_SWITCH_SCHEMA,
-        cv.Optional(CONF_BALANCE_TEST_BUTTON): button.button_schema(
-            WattCycleBalanceTestButton,
-            entity_category=ENTITY_CATEGORY_CONFIG,
-        ),
+        **{
+            cv.Optional(key): schema
+            for key, (schema, _) in ACTIVE_BALANCE_SETTINGS.items()
+        },
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -448,6 +477,7 @@ async def to_code(config):
             sw = await switch.new_switch(config[key])
             cg.add(getattr(var, f"set_{key}")(sw))
 
-    if CONF_BALANCE_TEST_BUTTON in config:
-        btn = await button.new_button(config[CONF_BALANCE_TEST_BUTTON])
-        cg.add(btn.set_parent(var))
+    for key, (_, limits) in ACTIVE_BALANCE_SETTINGS.items():
+        if key in config:
+            num = await number.new_number(config[key], **limits)
+            cg.add(getattr(var, f"set_{key}")(num))

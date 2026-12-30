@@ -3,7 +3,7 @@
 #include "esphome/core/component.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/ble_client/ble_client.h"
-#include "esphome/components/button/button.h"
+#include "esphome/components/number/number.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -43,17 +43,33 @@ protected:
 	uint16_t reg_{0};
 };
 
-/// Writes the active balancer's start difference once per press. A test: see the README.
-class WattCycleBalanceTestButton : public button::Button {
+/// A setting of the active balancer. The BMS can't report it, so this shows the last value that
+/// the BMS accepted from here. The battery's display can change the setting without this knowing.
+class WattCycleNumber : public number::Number {
 public:
-	void set_parent(WattCycleBLE *parent) {
+	/// `scale` turns the shown value into the one that is sent.
+	void set_parent(WattCycleBLE *parent, uint16_t reg, float scale) {
 		this->parent_ = parent;
+		this->reg_ = reg;
+		this->scale_ = scale;
 	}
+	uint16_t get_register() const {
+		return this->reg_;
+	}
+	/// Name for the log.
+	const char *label() const {
+		return this->reg_ == REG_ACTIVE_BALANCE_START_DIFF ? "start difference" : "stop voltage";
+	}
+	uint16_t to_raw(float value) const;
+	void accepted(uint16_t raw);
+	void set_unknown();
 
 protected:
-	void press_action() override;
+	void control(float value) override;
 
 	WattCycleBLE *parent_{nullptr};
+	uint16_t reg_{0};
+	float scale_{1};
 };
 
 class WattCycleBLE : public Component, public ble_client::BLEClientNode {
@@ -212,10 +228,17 @@ public:
 		this->switches_[1].entity = sw;
 	}
 
+	void set_active_balance_start_diff(WattCycleNumber *number) {
+		number->set_parent(this, REG_ACTIVE_BALANCE_START_DIFF, 1);  // mV
+	}
+	void set_active_balance_stop_voltage(WattCycleNumber *number) {
+		number->set_parent(this, REG_ACTIVE_BALANCE_STOP_VOLTAGE, 1000);  // V to mV
+	}
+
 	/// Used by WattCycleSwitch.
 	void request_switch(uint16_t reg, bool state);
-	/// Used by WattCycleBalanceTestButton. Sends one write, and never sends it again by itself.
-	void request_balance_test();
+	/// Used by WattCycleNumber. Sends one write, and never sends it again by itself.
+	void request_setting(WattCycleNumber *number, float value);
 
 protected:
 	// Non-blocking delays used after GATT operations.
@@ -293,7 +316,9 @@ protected:
 		bool value{false};
 		bool extended{false};
 		bool diagnostic{false};
-		bool test{false};  // the balancer test
+		WattCycleNumber *number{nullptr};  // set for a write to a balancer setting
+		uint16_t raw{0};                   // the value for it
+		uint32_t queued{0};                // when it was asked for
 		uint8_t attempts{0};
 	};
 	std::deque<Request> queue_;
@@ -345,7 +370,8 @@ protected:
 	void clear_analog_();
 	void clear_status_();
 	void start_switch_check_(uint16_t reg);
-	void finish_balance_test_(const char *result);
+	void finish_setting_(bool accepted, const char *result);
+	void forget_settings_();
 	void drop_unconfirmed_(uint32_t now);
 	bool wants_status_() const;
 	bool wants_extension_() const;

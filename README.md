@@ -31,8 +31,12 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 - `balancing_cells` The cells that are balancing, like `1, 3`, or `none`
 - `cells_balancing` List of on/off sensors, one per cell
 - `balance_current` Balancing current, in A
-- `balance_start_voltage` Cell voltage from which balancing may start, in V
-- `balance_start_diff_mv` Cell difference from which balancing starts, in mV
+- `balance_start_voltage` Cell voltage from which passive balancing may start, in V
+- `balance_start_diff_mv` Cell difference from which passive balancing starts, in mV
+
+**Active balancer settings** (these write to the battery, [read this first](#active-balancer-settings))
+- `active_balance_start_diff` Cell difference from which the active balancer starts, 5 to 50 mV
+- `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V. **Not tried on a battery yet**
 
 **Status**
 - `battery_mode` `standby`, `charging` or `discharging`
@@ -167,30 +171,51 @@ Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_1001
 - **A separate setting:** the display had "Opening Voltage Difference On" at 10 mV while `balance_start_diff_mv` read 19 mV. So `balance_start_diff_mv` doesn't show what the active balancer uses.
 - **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2. The app reads their present values from a longer register 50 reply. This battery's has 43 bytes and stops before them.
 - **Not in the other settings either:** changing the difference and the current on the display changed none of the settings replies that this component knows (registers 1, 30, 50 and 70). The 3.0 A at the end of register 50 is therefore not the display's "Current Setting", although that also read 3.0 A before.
-- **What the app does:** WattCycle's Android app 26.1.0 writes the start difference to register 510 and the stop voltage to 511, both as volts x 1000 in two bytes. It offers a page for the stop voltage only when the firmware starts with `1001` and the battery reports protocol version 4. This battery's replies carry version 0, so it may not take these commands at all.
+- **What the app does:** WattCycle's Android app 26.1.0 writes the start difference to register 510 and the stop voltage to 511, both as volts x 1000 in two bytes. It offers a page for the stop voltage only when the firmware starts with `1001` and the battery reports protocol version 4. This battery's replies carry version 0, and it still accepts the start difference.
+- **Nothing around the live readings:** registers 142 to 145 and 147 to 149 are refused with error code 2, so they don't hold the balancing current either.
 
-## Balancer test (this branch only)
+# Active balancer settings
 
-`balance_test_button` sends one command that sets the active balancer's start difference to 12 mV. It is there to find out whether the battery takes the command. **It has never been tried on a battery.**
+These two change settings of the active balancer, and exist only if you add them:
 
 ```yaml
 external_components:
-  - source: github://LeStatV/esphome-wattcycle-ble@balance-test
+  - source: github://LeStatV/esphome-wattcycle-ble@active-balancer
     refresh: 0s
 
 wattcycle_ble:
   - ble_client_id: wattcycle_ble_client_batt1
-    diagnostics: true
-    balance_test_button:
-      name: "BATT1 Balancer Test 12 mV"
+    active_balance_start_diff:
+      name: "BATT1 Active Balancer Start Difference"
+    active_balance_stop_voltage:
+      name: "BATT1 Active Balancer Stop Voltage"
 ```
 
-- One press sends one command. Nothing is sent at start-up, after a reconnect or a second time, and a press is ignored while the battery is not connected.
-- The log shows the command, the raw answer and the result in lines that start with `Balancer test:`. An accepted command doesn't prove that the value changed: only the battery's display shows that. If the display already shows 12 mV, set another value there first.
-- To undo it, set the old value on the display.
-- With `diagnostics`, the settings are read again after a press, and any that changed is logged. The start-up log also asks for registers 142 to 145 and 147 to 149, which nobody has described, to look for the balancing current. Text in replies is left out of the log, because it could be a serial number.
+They are not `balance_start_voltage` and `balance_start_diff_mv`. Those are the passive balancing settings, are only read, and don't change with these.
 
-This component doesn't write to registers 509, 511 and 512.
+| Setting | Range | Status |
+|---|---|---|
+| `active_balance_start_diff` | 5 to 50 mV, as on the battery's display | A 48 V pack with firmware `1001_10016SW11L0829` accepted 12 mV, and its owner says that it works |
+| `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | **Never tried over Bluetooth.** The register and the format come from WattCycle's app |
+
+- **The battery can't report these settings.** Each entity is unknown until the battery accepts a value from it, and then shows that last accepted value. It doesn't notice a change made on the display, and it is unknown again after the ESP32 restarts.
+- A value is sent once, when you change it. Nothing is sent at start-up, after a reconnect, late or a second time. While the battery is not connected, a change is ignored.
+- If the battery refuses a value, the entity keeps the earlier one. If it doesn't answer, or the connection drops before it does, the entity turns unknown, because the battery may have taken the value.
+- The log shows the command, the raw answer and the result in lines that start with `Balancer setting:`.
+- **An accepted stop voltage doesn't prove that the balancer uses it.** The display doesn't show this setting either, so only the balancer's behaviour can tell.
+- A stop voltage above what your cells reach while charging would keep the active balancer off all the time.
+
+## Check the stop voltage
+
+Do this while every cell is between about 3.20 and 3.40 V, for example while the battery discharges. Above 3.45 V no value in the range should stop the balancer, so a full battery can't show it.
+
+1. Note the start difference on the display. Set `active_balance_start_diff` to 5 mV, and wait until `cell_spread_mv` stays above that.
+2. Set `active_balance_stop_voltage` to 2.00 V. `balancing_cells` should list cells within a few minutes. If it stays at `none`, the check can't tell anything yet.
+3. Set it to 3.45 V. If the setting works, `balancing_cells` goes to `none` and stays there for several minutes, while `cell_spread_mv` is still above 5 mV.
+4. Set it to 2.00 V again. The cells should come back.
+5. Set the two values that you want to keep.
+
+One change can be a coincidence. Off at 3.45 V and on again at 2.00 V, twice in a row, is good evidence.
 
 # First test
 
@@ -203,7 +228,8 @@ These lines contain no serial number. The `Product serial` line does, so leave t
 
 # Left out on purpose
 
-- Changing protection limits or balancing settings, apart from the [balancer test](#balancer-test-this-branch-only) ([why](#packs-with-an-active-balancer)), factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
+- Changing protection limits or passive balancing settings, factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
+- The active balancer's mode and current (registers 509 and 512).
 - Two time values in the health block (time until sleep, emergency time) and the heater, because their meaning is unclear.
 
 # Development
