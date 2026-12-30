@@ -31,8 +31,8 @@ static const uint16_t REG_ANALOG = 0x008C;
 static const uint16_t REG_STATUS = 0x008D;
 static const uint16_t REG_PRODUCT = 0x0092;
 // The app writes the active balancer's settings here. A 48 V pack with firmware 1.x refused to
-// read them, so only the diagnostics ask for them. The other settings are read at the round number below their write registers
-// (51 to 57 at 50, 71 to 89 at 70), which would be 500 for these.
+// read them, so only the diagnostics ask for them. The other settings are read at the round
+// number below their write registers (51 to 57 at 50, 71 to 89 at 70), which would be 500 here.
 static const uint16_t REG_SYSTEM_SETTINGS = 0x01F4;
 static const uint16_t REG_ACTIVE_BALANCE_MODE = 0x01FD;
 static const uint16_t REG_ACTIVE_BALANCE_START_DIFF = 0x01FE;

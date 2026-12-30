@@ -166,6 +166,7 @@ Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_1001
 - **Not sent:** the balancing current and the state of health. The live reply has 60 bytes and ends at SOC, in both request forms. The battery's own display does show the current.
 - **A separate setting:** the display had "Opening Voltage Difference On" at 10 mV while `balance_start_diff_mv` read 19 mV. So `balance_start_diff_mv` doesn't show what the active balancer uses.
 - **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2.
+- **Not in the other settings either:** changing the difference and the current on the display changed none of the settings replies that this component knows (registers 1, 30, 50 and 70). The 3.0 A at the end of register 50 is therefore not the display's "Current Setting", although that also read 3.0 A before.
 
 This component doesn't write to registers 509 to 512. Their format isn't published, and there is no known way to check what the BMS did with a value.
 
