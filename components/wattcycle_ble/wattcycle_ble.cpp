@@ -21,6 +21,7 @@ static const uint8_t MAX_PRODUCT_TRIES = 2;  // per connection
 static const uint32_t SWITCH_CHECK_INTERVAL = 500;
 static const uint32_t SWITCH_TIMEOUT = 6000;
 static const uint32_t CONFIRM_GRACE = 5000;
+static const uint32_t DIAGNOSTICS_INTERVAL = 30000;
 static const uint32_t NEVER = UINT32_MAX;
 
 static void publish(sensor::Sensor *sensor, float value) {
@@ -172,6 +173,9 @@ void WattCycleBLE::loop() {
 	if (this->queue_.empty() && (this->poll_due_ || interval_passed)) {
 		this->start_poll_(now);
 	}
+	if (this->diagnostics_ && this->analog_live_ && this->queue_.empty()) {
+		this->queue_diagnostics_(now);
+	}
 
 	if (!this->queue_.empty() && now - this->request_time_ >= REQUEST_GAP) {
 		this->send_request_(now);
@@ -209,22 +213,59 @@ void WattCycleBLE::start_poll_(uint32_t now) {
 	}
 }
 
-void WattCycleBLE::start_diagnostics_() {
-	ESP_LOGW(TAG, "Diagnostics: raw replies follow, once");
-	for (bool extended : {false, true}) {
+void WattCycleBLE::queue_diagnostics_(uint32_t now) {
+	auto add = [this](uint16_t reg, bool extended) {
+		Request request{reg};
+		request.extended = extended;
+		request.diagnostic = true;
+		this->diagnostics_queue_.push_back(request);
+	};
+	if (!this->diagnostics_started_) {
+		this->diagnostics_started_ = true;
+		this->diagnostics_time_ = now;
+		ESP_LOGW(TAG, "Diagnostics: raw replies follow. Later only settings that change");
 		for (uint16_t reg : {REG_CONNECTION, REG_CELL_SETTINGS, REG_PROTECTION_LIMITS, REG_TEMP_LIMITS, REG_ANALOG,
 		                     REG_STATUS
 		                    }) {
-			Request request{reg};
-			request.extended = extended;
-			request.diagnostic = true;
-			this->queue_.push_back(request);
+			add(reg, false);
 		}
+		for (uint16_t reg : {REG_CELL_SETTINGS, REG_ANALOG, REG_STATUS}) {
+			add(reg, true);
+		}
+		// Last, because nobody knows how a battery takes these.
+		for (uint16_t reg : {REG_SYSTEM_SETTINGS, REG_ACTIVE_BALANCE_MODE, REG_ACTIVE_BALANCE_START_DIFF,
+		                     REG_ACTIVE_BALANCE_STOP_VOLTAGE, REG_ACTIVE_BALANCE_CURRENT
+		                    }) {
+			add(reg, false);
+		}
+	} else if (this->diagnostics_queue_.empty() && now - this->diagnostics_time_ >= DIAGNOSTICS_INTERVAL) {
+		this->diagnostics_time_ = now;
+		for (const auto &item : this->diagnostics_seen_) {
+			add(item.first, false);
+		}
+	}
+	if (!this->diagnostics_queue_.empty()) {
+		this->queue_.push_back(this->diagnostics_queue_.front());
+		this->diagnostics_queue_.pop_front();
 	}
 }
 
-static void log_raw(const Frame &frame, bool extended) {
-	ESP_LOGW(TAG, "Diagnostics: register 0x%04X %s, function 0x%02X version %u, %zu bytes", frame.reg,
+void WattCycleBLE::log_diagnostics_(const Frame &frame) {
+	const bool extended = this->active_->extended;
+	const char *note = "";
+	if (!extended && !frame.is_error() && !frame.payload.empty() && frame.reg != REG_ANALOG && frame.reg != REG_STATUS) {
+		auto seen = this->diagnostics_seen_.find(frame.reg);
+		if (seen != this->diagnostics_seen_.end()) {
+			if (seen->second == frame.payload) {
+				return;
+			}
+			note = " changed,";
+		}
+		this->diagnostics_seen_[frame.reg] = frame.payload;
+	} else if (this->diagnostics_seen_.count(frame.reg) != 0 && !extended) {
+		return;  // refused this time
+	}
+	ESP_LOGW(TAG, "Diagnostics: register 0x%04X%s %s, function 0x%02X version %u, %zu bytes", frame.reg, note,
 	         extended ? "newer form" : "older form", frame.function, frame.version, frame.payload.size());
 	// Short lines, because the logger cuts long ones.
 	for (size_t pos = 0; pos < frame.payload.size(); pos += 32) {
@@ -427,8 +468,10 @@ void WattCycleBLE::handle_timeout_() {
 	request.attempts++;
 
 	if (request.diagnostic) {
-		ESP_LOGW(TAG, "Diagnostics: register 0x%04X %s, no reply", request.reg,
-		         request.extended ? "newer form" : "older form");
+		if (request.extended || this->diagnostics_seen_.count(request.reg) == 0) {
+			ESP_LOGW(TAG, "Diagnostics: register 0x%04X %s, no reply", request.reg,
+			         request.extended ? "newer form" : "older form");
+		}
 		this->finish_request_();
 		return;
 	}
@@ -499,7 +542,7 @@ void WattCycleBLE::handle_frame_(const Frame &frame) {
 		this->head_confirmed_ = true;
 	}
 	if (this->active_->diagnostic) {
-		log_raw(frame, this->active_->extended);
+		this->log_diagnostics_(frame);
 		this->finish_request_();
 		return;
 	}
@@ -589,11 +632,6 @@ void WattCycleBLE::handle_analog_(const Frame &frame) {
 	publish(this->remaining_time_sensor_, data.remaining_minutes);
 	publish(this->protection_count_sensor_, data.protection_count);
 	publish(this->balance_current_sensor_, data.balance_current);
-
-	if (this->diagnostics_) {
-		this->diagnostics_ = false;
-		this->start_diagnostics_();
-	}
 
 	ESP_LOGD(TAG, "%zu cells %.3f-%.3fV (%.0fmV apart), %zu cell temperatures, %.2fV, %.1fA, SOC %d%%",
 	         data.cell_voltages.size(), *cells.first, *cells.second, spread, data.cell_temperatures.size(),

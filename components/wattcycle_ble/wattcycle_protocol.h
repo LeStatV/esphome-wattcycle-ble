@@ -30,6 +30,14 @@ static const uint16_t REG_DISCHARGE_SWITCH = 0x0083;
 static const uint16_t REG_ANALOG = 0x008C;
 static const uint16_t REG_STATUS = 0x008D;
 static const uint16_t REG_PRODUCT = 0x0092;
+// The app writes the active balancer's settings here. Whether and where they can be read
+// is unknown. The other settings are read at the round number below their write registers
+// (51 to 57 at 50, 71 to 89 at 70), which would be 500 for these.
+static const uint16_t REG_SYSTEM_SETTINGS = 0x01F4;
+static const uint16_t REG_ACTIVE_BALANCE_MODE = 0x01FD;
+static const uint16_t REG_ACTIVE_BALANCE_START_DIFF = 0x01FE;
+static const uint16_t REG_ACTIVE_BALANCE_STOP_VOLTAGE = 0x01FF;
+static const uint16_t REG_ACTIVE_BALANCE_CURRENT = 0x0200;
 
 static const size_t FRAME_OVERHEAD = 11;  // 8 header + 2 CRC + 1 tail
 static const size_t MAX_PAYLOAD = 512;

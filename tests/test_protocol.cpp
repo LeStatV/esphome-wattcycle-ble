@@ -297,6 +297,11 @@ static void test_extension() {
 }
 
 static void test_status_flags() {
+	// Recorded from a 48 V rack pack while its active balancer worked: cell 9 was high and cell 6 low.
+	StatusData balancing;
+	CHECK(parse_status(hex("10000000000000000000000000000000000600000000000000000000000006de00000000002001"), balancing));
+	CHECK_TEXT(balancing_text(balancing), "6, 9");
+
 	Frame frame = one(A16_V00_STATUS);
 	auto payload = frame.payload;
 	const size_t base = 16 + 6;

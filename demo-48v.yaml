@@ -44,7 +44,7 @@ wattcycle_ble:
     update_interval: 10s
     # settings_interval: 1h        # how often the configured limits are read
     # availability_timeout: 60s    # readings turn unknown after this long; 0s keeps the last value
-    # diagnostics: true            # logs the raw replies once after start-up, at any log level but NONE and ERROR
+    # diagnostics: true            # logs the raw replies, at any log level but NONE and ERROR
     # capacity_scale: auto         # 0.1 or 1, if the capacities are off by a factor of ten
 
     battery_voltage:

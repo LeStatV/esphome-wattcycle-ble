@@ -10,6 +10,7 @@
 #include "wattcycle_protocol.h"
 #include <array>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -72,7 +73,8 @@ public:
 	void set_availability_timeout(uint32_t timeout) {
 		this->availability_timeout_ = timeout;
 	}
-	/// Logs the raw replies of the known registers once, as warnings so that any log level shows them.
+	/// Logs raw replies as warnings, so that any log level shows them: first all of them, then the
+	/// settings whenever they change. It only reads.
 	void set_diagnostics(bool diagnostics) {
 		this->diagnostics_ = diagnostics;
 	}
@@ -282,6 +284,10 @@ protected:
 	uint32_t request_time_{0};
 	uint8_t failed_polls_{0};
 	bool diagnostics_{false};
+	bool diagnostics_started_{false};
+	uint32_t diagnostics_time_{0};
+	std::deque<Request> diagnostics_queue_;                      // survives a reconnect
+	std::map<uint16_t, std::vector<uint8_t>> diagnostics_seen_;  // settings the battery answered
 	uint8_t product_tries_{0};
 
 	// Learned from the battery, and kept across reconnects.
@@ -307,7 +313,8 @@ protected:
 	void authenticate_();
 	void reset_connection_();
 	void start_poll_(uint32_t now);
-	void start_diagnostics_();
+	void queue_diagnostics_(uint32_t now);
+	void log_diagnostics_(const Frame &frame);
 	void send_request_(uint32_t now);
 	void handle_timeout_();
 	void finish_request_();
