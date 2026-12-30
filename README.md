@@ -37,6 +37,8 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 **Active balancer settings** (these write to the battery, [read this first](#active-balancer-settings))
 - `active_balance_start_diff` Cell difference from which the active balancer starts, 5 to 50 mV
 - `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V. **Not tried on a battery yet**
+- `active_balance_current_limit` Current limit of the active balancer, 1.0 to 3.0 A. **Not tried on a battery yet**
+- `active_balance_mode` Active balancer `On` or `Off`. **Not tried on a battery yet**
 
 **Status**
 - `battery_mode` `standby`, `charging` or `discharging`
@@ -176,7 +178,7 @@ Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_1001
 
 # Active balancer settings
 
-These two change settings of the active balancer, and exist only if you add them:
+These four change settings of the active balancer, and exist only if you add them:
 
 ```yaml
 external_components:
@@ -189,6 +191,10 @@ wattcycle_ble:
       name: "BATT1 Active Balancer Start Difference"
     active_balance_stop_voltage:
       name: "BATT1 Active Balancer Stop Voltage"
+    active_balance_current_limit:
+      name: "BATT1 Active Balancer Current Limit"
+    active_balance_mode:
+      name: "BATT1 Active Balancer"
 ```
 
 They are not `balance_start_voltage` and `balance_start_diff_mv`. Those are the passive balancing settings, are only read, and don't change with these.
@@ -197,13 +203,30 @@ They are not `balance_start_voltage` and `balance_start_diff_mv`. Those are the 
 |---|---|---|
 | `active_balance_start_diff` | 5 to 50 mV, as on the battery's display | A 48 V pack with firmware `1001_10016SW11L0829` accepted 12 mV, and its owner says that it works |
 | `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | **Never tried over Bluetooth.** The register and the format come from WattCycle's app |
+| `active_balance_current_limit` | 1.0 to 3.0 A. 3 A is the balancer's rated current. The lower end is a cautious choice, not a known limit | **Never tried over Bluetooth, and the least certain one.** The app has the command, but its own presets never use it. The number format is the one that the battery uses for currents in its replies |
+| `active_balance_mode` | `On` sends 0, `Off` sends 8, the only two values that the app uses | **Never tried over Bluetooth.** The register and the values come from WattCycle's app |
 
 - **The battery can't report these settings.** Each entity is unknown until the battery accepts a value from it, and then shows that last accepted value. It doesn't notice a change made on the display, and it is unknown again after the ESP32 restarts.
+- `active_balance_mode` is a select and not a switch, because a switch can't be unknown and would show "off". `restore_mode` is refused.
+- `active_balance_current_limit` is not `balance_current`, which is a reading and stays unknown on this firmware.
+- While the active balancer is off, it does nothing to keep the cells even. Remember to turn it back on.
 - A value is sent once, when you change it. Nothing is sent at start-up, after a reconnect, late or a second time. While the battery is not connected, a change is ignored.
 - If the battery refuses a value, the entity keeps the earlier one. If it doesn't answer, or the connection drops before it does, the entity turns unknown, because the battery may have taken the value.
 - The log shows the command, the raw answer and the result in lines that start with `Balancer setting:`.
 - **An accepted stop voltage doesn't prove that the balancer uses it.** The display doesn't show this setting either, so only the balancer's behaviour can tell.
 - A stop voltage above what your cells reach while charging would keep the active balancer off all the time.
+
+## Check on/off and the current limit
+
+The battery's display shows both, under PACK. Press **Refresh** there before each reading.
+
+1. Note "Equalizing Switch" and "Current Setting".
+2. Set `active_balance_mode` to `Off`. The display should show OFF.
+3. Set it to `On`. The display should show ON.
+4. Set `active_balance_current_limit` to 2.5 A, or to 2.0 A if it already was 2.5 A. The display should show that.
+5. Set the current that you noted. The display should show it again, with the switch ON.
+
+If something doesn't come back, set it on the display and press **Write**.
 
 ## Check the stop voltage
 
@@ -229,7 +252,6 @@ These lines contain no serial number. The `Product serial` line does, so leave t
 # Left out on purpose
 
 - Changing protection limits or passive balancing settings, factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
-- The active balancer's mode and current (registers 509 and 512).
 - Two time values in the health block (time until sleep, emergency time) and the heater, because their meaning is unclear.
 
 # Development

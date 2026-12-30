@@ -210,6 +210,10 @@ wattcycle_ble:
     #   name: "Rack Active Balancer Start Difference"
     # active_balance_stop_voltage:
     #   name: "Rack Active Balancer Stop Voltage"
+    # active_balance_current_limit:
+    #   name: "Rack Active Balancer Current Limit"
+    # active_balance_mode:
+    #   name: "Rack Active Balancer"
 
     # These switch the battery itself. Turning discharge off cuts the power to
     # everything it feeds, and this ESP32 too if it runs from the battery.

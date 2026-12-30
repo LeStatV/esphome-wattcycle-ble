@@ -38,6 +38,9 @@ static const uint16_t REG_ACTIVE_BALANCE_MODE = 0x01FD;
 static const uint16_t REG_ACTIVE_BALANCE_START_DIFF = 0x01FE;
 static const uint16_t REG_ACTIVE_BALANCE_STOP_VOLTAGE = 0x01FF;
 static const uint16_t REG_ACTIVE_BALANCE_CURRENT = 0x0200;
+// The only two modes that the app uses.
+static const uint16_t ACTIVE_BALANCE_ON = 0;
+static const uint16_t ACTIVE_BALANCE_OFF = 8;
 
 static const size_t FRAME_OVERHEAD = 11;  // 8 header + 2 CRC + 1 tail
 static const size_t MAX_PAYLOAD = 512;
@@ -57,6 +60,8 @@ std::vector<uint8_t> build_read(uint8_t head, uint16_t reg, bool extended = fals
 std::vector<uint8_t> build_write(uint8_t head, uint16_t reg, uint8_t value);
 /// Two-byte write, as used by the settings.
 std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value);
+/// A positive current in 0.1 A steps, in the form that decode_current reads.
+uint16_t encode_current(float amps);
 
 struct Frame {
 	uint8_t version{0};

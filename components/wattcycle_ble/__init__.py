@@ -4,6 +4,7 @@ from esphome.components import (
     binary_sensor,
     ble_client,
     number,
+    select,
     sensor,
     switch,
     text_sensor,
@@ -32,7 +33,7 @@ from esphome.const import (
 )
 
 DEPENDENCIES = ["ble_client"]
-AUTO_LOAD = ["binary_sensor", "number", "sensor", "switch", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "number", "select", "sensor", "switch", "text_sensor"]
 MULTI_CONF = True
 
 wattcycle_ble_ns = cg.esphome_ns.namespace("wattcycle_ble")
@@ -43,6 +44,7 @@ WattCycleBLE = wattcycle_ble_ns.class_(
 )
 WattCycleSwitch = wattcycle_ble_ns.class_("WattCycleSwitch", switch.Switch)
 WattCycleNumber = wattcycle_ble_ns.class_("WattCycleNumber", number.Number)
+WattCycleSelect = wattcycle_ble_ns.class_("WattCycleSelect", select.Select)
 
 CONF_WATTCYCLE_BLE_ID = "wattcycle_ble_id"
 CONF_UPDATE_INTERVAL = "update_interval"
@@ -76,6 +78,7 @@ CONF_BALANCE_CURRENT = "balance_current"
 CONF_CELLS_BALANCING = "cells_balancing"
 CONF_CHARGE_SWITCH = "charge_switch"
 CONF_DISCHARGE_SWITCH = "discharge_switch"
+CONF_ACTIVE_BALANCE_MODE = "active_balance_mode"
 
 NEVER_MS = 0xFFFFFFFF
 
@@ -181,11 +184,11 @@ MOSFET_SWITCH_SCHEMA = cv.All(
 )
 
 
-def _active_balance_schema(unit):
+def _active_balance_schema(unit, device_class=DEVICE_CLASS_VOLTAGE):
     return number.number_schema(
         WattCycleNumber,
         unit_of_measurement=unit,
-        device_class=DEVICE_CLASS_VOLTAGE,
+        device_class=device_class,
         entity_category=ENTITY_CATEGORY_CONFIG,
     ).extend(
         {
@@ -208,6 +211,11 @@ ACTIVE_BALANCE_SETTINGS = {
     "active_balance_stop_voltage": (
         _active_balance_schema(UNIT_VOLT),
         {"min_value": 2.0, "max_value": 3.45, "step": 0.01},
+    ),
+    # Up to the rated current of the balancer.
+    "active_balance_current_limit": (
+        _active_balance_schema(UNIT_AMPERE, DEVICE_CLASS_CURRENT),
+        {"min_value": 1.0, "max_value": 3.0, "step": 0.1},
     ),
 }
 
@@ -344,6 +352,11 @@ CONFIG_SCHEMA = cv.Schema(
             cv.Optional(key): schema
             for key, (schema, _) in ACTIVE_BALANCE_SETTINGS.items()
         },
+        # Not a switch, because a switch can't be unknown and would show "off".
+        cv.Optional(CONF_ACTIVE_BALANCE_MODE): select.select_schema(
+            WattCycleSelect,
+            entity_category=ENTITY_CATEGORY_CONFIG,
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -481,3 +494,10 @@ async def to_code(config):
         if key in config:
             num = await number.new_number(config[key], **limits)
             cg.add(getattr(var, f"set_{key}")(num))
+
+    if CONF_ACTIVE_BALANCE_MODE in config:
+        # The order is used in WattCycleSelect.
+        sel = await select.new_select(
+            config[CONF_ACTIVE_BALANCE_MODE], options=["On", "Off"]
+        )
+        cg.add(var.set_active_balance_mode(sel))

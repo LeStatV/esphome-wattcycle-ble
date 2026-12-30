@@ -125,6 +125,15 @@ static void test_requests() {
 	           "7E00010601FE0002000CD53D0D");
 	Frame setting_ack = one("7E00010601FE00007E2F0D");
 	CHECK(!setting_ack.is_error() && setting_ack.reg == REG_ACTIVE_BALANCE_START_DIFF && setting_ack.payload.empty());
+	// Never tried on a battery. A 48 V rack pack sends 3.0 A as 401E at the end of register 50.
+	CHECK(encode_current(3.0f) == 0x401E && encode_current(2.0f) == 0x4014 && encode_current(1.0f) == 0x400A);
+	for (int tenths = 10; tenths <= 30; tenths++) {
+		CHECK_NEAR(decode_current(encode_current(tenths / 10.0f)), tenths / 10.0);
+	}
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_STD, REG_ACTIVE_BALANCE_CURRENT, encode_current(2.5f)).data(), 10),
+	           "7E000106020000024019");
+	CHECK_TEXT(to_hex(build_write_u16(HEAD_STD, REG_ACTIVE_BALANCE_MODE, ACTIVE_BALANCE_OFF).data(), 10),
+	           "7E00010601FD00020008");
 	// Same form, not seen in any capture.
 	CHECK_TEXT(to_hex(build_write_u16(HEAD_ALT, REG_ACTIVE_BALANCE_START_DIFF, 12).data(), 13),
 	           "1E00010601FE0002000C6B3E0D");

@@ -1,6 +1,7 @@
 #include "wattcycle_protocol.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace esphome {
@@ -98,6 +99,10 @@ std::vector<uint8_t> build_write_u16(uint8_t head, uint16_t reg, uint16_t value)
 	};
 	append_trailer(frame);
 	return frame;
+}
+
+uint16_t encode_current(float amps) {
+	return 0x4000 | (uint16_t(std::lround(amps * 10)) & 0x3FFF);
 }
 
 std::vector<Frame> FrameAssembler::feed(const uint8_t *data, size_t len) {

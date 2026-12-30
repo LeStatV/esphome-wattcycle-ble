@@ -4,6 +4,7 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/number/number.h"
+#include "esphome/components/select/select.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
@@ -43,33 +44,50 @@ protected:
 	uint16_t reg_{0};
 };
 
-/// A setting of the active balancer. The BMS can't report it, so this shows the last value that
-/// the BMS accepted from here. The battery's display can change the setting without this knowing.
-class WattCycleNumber : public number::Number {
+/// A setting of the active balancer. The BMS can't report it, so its entity shows the last value
+/// that the BMS accepted from here. The battery's display can change it without this knowing.
+class BalancerSetting {
 public:
-	/// `scale` turns the shown value into the one that is sent.
-	void set_parent(WattCycleBLE *parent, uint16_t reg, float scale) {
+	void set_parent(WattCycleBLE *parent, uint16_t reg) {
 		this->parent_ = parent;
 		this->reg_ = reg;
-		this->scale_ = scale;
 	}
 	uint16_t get_register() const {
 		return this->reg_;
 	}
-	/// Name for the log.
-	const char *label() const {
-		return this->reg_ == REG_ACTIVE_BALANCE_START_DIFF ? "start difference" : "stop voltage";
-	}
-	uint16_t to_raw(float value) const;
-	void accepted(uint16_t raw);
-	void set_unknown();
+	/// The setting and a value that is sent, for the log.
+	std::string describe(uint16_t raw) const;
+
+	virtual void accepted(uint16_t raw) = 0;
+	virtual void set_unknown() = 0;
 
 protected:
-	void control(float value) override;
+	~BalancerSetting() = default;
 
 	WattCycleBLE *parent_{nullptr};
 	uint16_t reg_{0};
-	float scale_{1};
+};
+
+class WattCycleNumber : public number::Number, public BalancerSetting {
+public:
+	/// The shown value as it is sent, and back.
+	uint16_t to_raw(float value) const;
+	float from_raw(uint16_t raw) const;
+	void accepted(uint16_t raw) override;
+	void set_unknown() override;
+
+protected:
+	void control(float value) override;
+};
+
+/// The active balancer on or off. A select, because it can be unknown.
+class WattCycleSelect : public select::Select, public BalancerSetting {
+public:
+	void accepted(uint16_t raw) override;
+	void set_unknown() override;
+
+protected:
+	void control(size_t index) override;
 };
 
 class WattCycleBLE : public Component, public ble_client::BLEClientNode {
@@ -229,16 +247,22 @@ public:
 	}
 
 	void set_active_balance_start_diff(WattCycleNumber *number) {
-		number->set_parent(this, REG_ACTIVE_BALANCE_START_DIFF, 1);  // mV
+		number->set_parent(this, REG_ACTIVE_BALANCE_START_DIFF);
 	}
 	void set_active_balance_stop_voltage(WattCycleNumber *number) {
-		number->set_parent(this, REG_ACTIVE_BALANCE_STOP_VOLTAGE, 1000);  // V to mV
+		number->set_parent(this, REG_ACTIVE_BALANCE_STOP_VOLTAGE);
+	}
+	void set_active_balance_current_limit(WattCycleNumber *number) {
+		number->set_parent(this, REG_ACTIVE_BALANCE_CURRENT);
+	}
+	void set_active_balance_mode(WattCycleSelect *select) {
+		select->set_parent(this, REG_ACTIVE_BALANCE_MODE);
 	}
 
 	/// Used by WattCycleSwitch.
 	void request_switch(uint16_t reg, bool state);
-	/// Used by WattCycleNumber. Sends one write, and never sends it again by itself.
-	void request_setting(WattCycleNumber *number, float value);
+	/// Used by the balancer settings. Sends one write, and never sends it again by itself.
+	void request_setting(BalancerSetting *setting, uint16_t raw);
 
 protected:
 	// Non-blocking delays used after GATT operations.
@@ -316,9 +340,9 @@ protected:
 		bool value{false};
 		bool extended{false};
 		bool diagnostic{false};
-		WattCycleNumber *number{nullptr};  // set for a write to a balancer setting
-		uint16_t raw{0};                   // the value for it
-		uint32_t queued{0};                // when it was asked for
+		BalancerSetting *setting{nullptr};  // set for a write to a balancer setting
+		uint16_t raw{0};                    // the value for it
+		uint32_t queued{0};                 // when it was asked for
 		uint8_t attempts{0};
 	};
 	std::deque<Request> queue_;
