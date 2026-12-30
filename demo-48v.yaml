@@ -1,0 +1,212 @@
+# Every reading, for a 48 V rack battery with 16 cells and 6 temperature sensors.
+# Remove what you don't need. For the README's first test, keep it as it is.
+esphome:
+  name: wattcycle-rack
+  friendly_name: WattCycle Rack
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG  # shows the raw replies of the battery
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://LeStatV/esphome-wattcycle-ble
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: "C0:D6:XX:XX:XX:XX"
+    id: rack_ble
+
+switch:
+  - platform: ble_client
+    ble_client_id: rack_ble
+    name: "Rack BLE Connection"
+    restore_mode: RESTORE_DEFAULT_ON
+
+wattcycle_ble:
+  - ble_client_id: rack_ble
+    update_interval: 10s
+    # settings_interval: 1h        # how often the configured limits are read
+    # availability_timeout: 60s    # readings turn unknown after this long; 0s keeps the last value
+    # capacity_scale: auto         # 0.1 or 1, if the capacities are off by a factor of ten
+
+    battery_voltage:
+      name: "Rack Voltage"
+    battery_current:
+      name: "Rack Current"
+    battery_power:
+      name: "Rack Power"
+    soc:
+      name: "Rack SOC"
+    remaining_ah:
+      name: "Rack Remaining Capacity"
+    total_ah:
+      name: "Rack Total Capacity"
+    design_ah:
+      name: "Rack Design Capacity"
+    cycles:
+      name: "Rack Cycles"
+    mos_temperature:
+      name: "Rack MOS Temperature"
+    pcb_temperature:
+      name: "Rack PCB Temperature"
+    cell_spread_mv:
+      name: "Rack Cell Spread"
+    cells_v:
+      - name: "Rack Cell 01 Voltage"
+      - name: "Rack Cell 02 Voltage"
+      - name: "Rack Cell 03 Voltage"
+      - name: "Rack Cell 04 Voltage"
+      - name: "Rack Cell 05 Voltage"
+      - name: "Rack Cell 06 Voltage"
+      - name: "Rack Cell 07 Voltage"
+      - name: "Rack Cell 08 Voltage"
+      - name: "Rack Cell 09 Voltage"
+      - name: "Rack Cell 10 Voltage"
+      - name: "Rack Cell 11 Voltage"
+      - name: "Rack Cell 12 Voltage"
+      - name: "Rack Cell 13 Voltage"
+      - name: "Rack Cell 14 Voltage"
+      - name: "Rack Cell 15 Voltage"
+      - name: "Rack Cell 16 Voltage"
+    cell_temps:
+      - name: "Rack Cell Temp 01"
+      - name: "Rack Cell Temp 02"
+      - name: "Rack Cell Temp 03"
+      - name: "Rack Cell Temp 04"
+
+    # Balancing
+    balancing:
+      name: "Rack Balancing"
+    balancing_cells:
+      name: "Rack Balancing Cells"
+    balance_current:
+      name: "Rack Balance Current"
+    balance_start_voltage:
+      name: "Rack Balance Start Voltage"
+    balance_start_diff_mv:
+      name: "Rack Balance Start Difference"
+    cells_balancing:
+      - name: "Rack Cell 01 Balancing"
+      - name: "Rack Cell 02 Balancing"
+      - name: "Rack Cell 03 Balancing"
+      - name: "Rack Cell 04 Balancing"
+      - name: "Rack Cell 05 Balancing"
+      - name: "Rack Cell 06 Balancing"
+      - name: "Rack Cell 07 Balancing"
+      - name: "Rack Cell 08 Balancing"
+      - name: "Rack Cell 09 Balancing"
+      - name: "Rack Cell 10 Balancing"
+      - name: "Rack Cell 11 Balancing"
+      - name: "Rack Cell 12 Balancing"
+      - name: "Rack Cell 13 Balancing"
+      - name: "Rack Cell 14 Balancing"
+      - name: "Rack Cell 15 Balancing"
+      - name: "Rack Cell 16 Balancing"
+
+    # Status
+    battery_mode:
+      name: "Rack Mode"
+    problem:
+      name: "Rack Problem"
+    warning:
+      name: "Rack Warning"
+    protections:
+      name: "Rack Protections"
+    warnings:
+      name: "Rack Warnings"
+    faults:
+      name: "Rack Faults"
+    charge_mosfet:
+      name: "Rack Charge MOSFET"
+    discharge_mosfet:
+      name: "Rack Discharge MOSFET"
+
+    # Health and history, only on firmware that sends them
+    soh:
+      name: "Rack State of Health"
+    cumulative_ah:
+      name: "Rack Cumulative Capacity"
+    remaining_time:
+      name: "Rack Remaining Time"
+    protection_count:
+      name: "Rack Protection Count"
+
+    # Limits configured in the BMS
+    cell_overvoltage_limit:
+      name: "Rack Cell Overvoltage Limit"
+    cell_overvoltage_recovery:
+      name: "Rack Cell Overvoltage Recovery"
+    cell_undervoltage_limit:
+      name: "Rack Cell Undervoltage Limit"
+    cell_undervoltage_recovery:
+      name: "Rack Cell Undervoltage Recovery"
+    pack_overvoltage_limit:
+      name: "Rack Pack Overvoltage Limit"
+    pack_overvoltage_recovery:
+      name: "Rack Pack Overvoltage Recovery"
+    pack_undervoltage_limit:
+      name: "Rack Pack Undervoltage Limit"
+    pack_undervoltage_recovery:
+      name: "Rack Pack Undervoltage Recovery"
+    charge_current_limit:
+      name: "Rack Charge Current Limit"
+    discharge_current_limit:
+      name: "Rack Discharge Current Limit"
+    discharge_current_limit_2:
+      name: "Rack Discharge Current Limit 2"
+    charge_high_temp_limit:
+      name: "Rack Charge High Temp Limit"
+    charge_high_temp_recovery:
+      name: "Rack Charge High Temp Recovery"
+    charge_low_temp_limit:
+      name: "Rack Charge Low Temp Limit"
+    charge_low_temp_recovery:
+      name: "Rack Charge Low Temp Recovery"
+    discharge_high_temp_limit:
+      name: "Rack Discharge High Temp Limit"
+    discharge_high_temp_recovery:
+      name: "Rack Discharge High Temp Recovery"
+    discharge_low_temp_limit:
+      name: "Rack Discharge Low Temp Limit"
+    discharge_low_temp_recovery:
+      name: "Rack Discharge Low Temp Recovery"
+    mos_high_temp_limit:
+      name: "Rack MOS High Temp Limit"
+    mos_high_temp_recovery:
+      name: "Rack MOS High Temp Recovery"
+    sleep_timeout:
+      name: "Rack Sleep Timeout"
+
+    # Identity
+    model_or_fw:
+      name: "Rack Model/Firmware"
+    manufacturer:
+      name: "Rack Manufacturer"
+    serial:
+      name: "Rack Serial"
+    hardware_version:
+      name: "Rack Hardware Version"
+
+    # These switch the battery itself. Turning discharge off cuts the power to
+    # everything it feeds, and this ESP32 too if it runs from the battery.
+    # charge_switch:
+    #   name: "Rack Charge"
+    # discharge_switch:
+    #   name: "Rack Discharge"

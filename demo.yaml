@@ -31,7 +31,7 @@ wifi:
 captive_portal:
 
 external_components:
-  - source: github://frabnet/esphome-wattcycle-ble
+  - source: github://LeStatV/esphome-wattcycle-ble
 
 # Switch to enable/disable BLE connection
 switch:

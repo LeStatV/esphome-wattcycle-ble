@@ -1,12 +1,19 @@
 # esphome-wattcycle-ble
-WattCycle BLE BMS implementation for ESPHome.\
-Tested with: ESPHome 2026.4.3, ESP32 WT32-ETH01,  WattCycle 12V 100Ah Deep Cycle Trolling Motor Battery.\
-Should work with all WattCycle Bluetooth series batteries.
+WattCycle BLE BMS implementation for ESPHome.
+
+This is a fork of [frabnet/esphome-wattcycle-ble](https://github.com/frabnet/esphome-wattcycle-ble) by Frab, who wrote the component. It adds balancing, protections, configured limits, charge and discharge switches, and handling for more firmware versions. YAML written for the original keeps working.
+
+Tested with (original): ESPHome 2026.4.3, ESP32 WT32-ETH01, WattCycle 12V 100Ah Deep Cycle Trolling Motor Battery.\
+The additions of this fork compile with ESPHome 2026.12.3 and decode replies that other projects recorded from real batteries, 16-cell packs included. **They have not run against a battery yet.** See [What is confirmed](#what-is-confirmed).
+
+It should work with WattCycle Bluetooth batteries that have a TDT BMS (Bluetooth service `FFF0`). WattCycle also sells packs with JBD and JK boards, and those speak another protocol.
 
 # Features
-- Supports multiple batteries
+Supports multiple batteries. Every entity is optional, and a reading that your battery doesn't send stays unknown.
+
+**Live readings**
 - `battery_voltage` Total battery voltage, in V
-- `battery_current` Battery current, in A
+- `battery_current` Battery current, in A, positive while charging
 - `battery_power` Calculated power, in W
 - `soc` State of charge, in %
 - `remaining_ah` Remaining capacity, in Ah
@@ -18,9 +25,49 @@ Should work with all WattCycle Bluetooth series batteries.
 - `cell_spread_mv` Max-min difference between cells, in mV
 - `cells_v` List of individual cell voltages, in V
 - `cell_temps` List of cell/probe temperatures, in °C
+
+**Balancing**
+- `balancing` On while any cell is balancing
+- `balancing_cells` The cells that are balancing, like `1, 3`, or `none`
+- `cells_balancing` List of on/off sensors, one per cell
+- `balance_current` Balancing current, in A
+- `balance_start_voltage` Cell voltage from which balancing may start, in V
+- `balance_start_diff_mv` Cell difference from which balancing starts, in mV
+
+**Status**
+- `battery_mode` `standby`, `charging` or `discharging`
+- `problem` On while a protection or a fault is active
+- `warning` On while a warning is active
+- `protections`, `warnings`, `faults` What is active, in words, or `none`
+- `charge_mosfet`, `discharge_mosfet` Whether the BMS allows charging and discharging
+
+**Health and history**
+- `soh` State of health, in %
+- `cumulative_ah` Cumulative capacity, in Ah
+- `remaining_time` Remaining time, in minutes
+- `protection_count` Number of protection events
+
+**Limits configured in the BMS** (read only)
+- `cell_overvoltage_limit`, `cell_overvoltage_recovery`
+- `cell_undervoltage_limit`, `cell_undervoltage_recovery`
+- `pack_overvoltage_limit`, `pack_overvoltage_recovery`
+- `pack_undervoltage_limit`, `pack_undervoltage_recovery`
+- `charge_current_limit`, `discharge_current_limit`, `discharge_current_limit_2`
+- `charge_high_temp_limit`, `charge_high_temp_recovery`
+- `charge_low_temp_limit`, `charge_low_temp_recovery`
+- `discharge_high_temp_limit`, `discharge_high_temp_recovery`
+- `discharge_low_temp_limit`, `discharge_low_temp_recovery`
+- `mos_high_temp_limit`, `mos_high_temp_recovery`
+- `sleep_timeout`, in minutes
+
+**Identity**
 - `model_or_fw` Model or firmware reported by the BMS
 - `manufacturer` Manufacturer field, if provided by the BMS
 - `serial` Serial or identification field of the BMS
+- `hardware_version` Hardware version, on newer firmware
+
+**Switches**
+- `charge_switch`, `discharge_switch` Turn charging and discharging on or off. [Read this first](#charge-and-discharge-switches).
 
 # How to use
 
@@ -28,7 +75,7 @@ Should work with all WattCycle Bluetooth series batteries.
 
 ```yaml
 external_components:
-  - source: github://frabnet/esphome-wattcycle-ble
+  - source: github://LeStatV/esphome-wattcycle-ble
 ```
 
 ## 2. Setup BLE connection
@@ -50,6 +97,8 @@ switch:
     restore_mode: RESTORE_DEFAULT_ON
 ```
 
+The battery accepts one Bluetooth connection at a time, so close the WattCycle app first.
+
 ## 3. Expose desired entities
 ```yaml
 wattcycle_ble:
@@ -62,4 +111,82 @@ wattcycle_ble:
     battery_power:
       name: "BATT1 Power"
 ```
-Please refer to `demo.yaml` to see all possible configurations.
+`demo.yaml` shows two 12 V batteries. `demo-48v.yaml` shows every reading for a 16-cell rack battery.
+
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `update_interval` | `10s` | How often live readings and status are read |
+| `poll_offset` | `0s` | Extra delay before the first read, to stagger several batteries |
+| `settings_interval` | `1h` | How often the configured limits are read. They are also read after each connection |
+| `availability_timeout` | three updates, at least `60s` | Readings turn unknown after this long without a reply. `0s` keeps the last value, as the original did |
+| `capacity_scale` | `auto` | `auto` follows the firmware version. Set `0.1` or `1` if capacities are wrong by a factor of ten |
+
+# Charge and discharge switches
+
+They exist only if you add them:
+
+```yaml
+    charge_switch:
+      name: "BATT1 Charge"
+    discharge_switch:
+      name: "BATT1 Discharge"
+```
+
+**Turning discharge off cuts the power to everything the battery feeds.** If the ESP32, your router or Home Assistant runs from that battery, you can then only turn it back on with the WattCycle app, next to the battery.
+
+- Nothing is switched at start-up or after a reconnect. The state always comes from the battery, so `restore_mode` is refused.
+- A command is ignored while the battery is not connected. It is never sent later.
+- After a command, the switch changes only once the battery reports the new state. That takes up to about six seconds.
+- While the battery is out of reach, a switch keeps showing its last state. `charge_mosfet` and `discharge_mosfet` turn unknown.
+
+# What is confirmed
+
+| Reading | Source |
+|---|---|
+| Live readings, `battery_mode`, MOSFET states | Decoded correctly from recorded replies of 4-cell and 16-cell packs, with firmware 0.x and 1.x |
+| Charge and discharge switch commands | Match the ones recorded from the WattCycle app on a 12 V 314 Ah pack. Not tried on a 48 V pack |
+| Voltage, current and temperature limits | Decoded correctly from one 12 V 314 Ah pack. The layout on a 48 V pack is unconfirmed |
+| `discharge_current_limit_2` | Position inferred from the items around it |
+| `balance_start_voltage`, `balance_start_diff_mv` | Position inferred. On that 12 V pack they read 3.40 V and 30 mV, which are WattCycle's stated balancing conditions for it. A pack with active balancing may keep its own start values elsewhere |
+| `balancing`, `balancing_cells`, `cells_balancing` | Layout from the app. Nobody has published a reply with a cell balancing. On that 12 V pack they stayed off, although its board warmed up as if it was balancing |
+| `balance_current`, health and history | Layout from the app. No recorded reply contains them: every published one stops at SOC. The component asks once per connection with the newer request form and uses it if the battery answers |
+| Protections and warnings | Layout from the app. A cell overvoltage has been seen on a real pack, the others not |
+| Faults | Sources disagree on the order. This uses the order that a component for the TDT-1001 and the current app agree on |
+
+A limit whose value or range makes no sense stays unknown, because the firmware then uses another layout.
+
+# First test
+
+1. Flash `demo-48v.yaml` or your own YAML with the entities you want. Leave the two switches out for now.
+2. Compare voltage, current, SOC, cell voltages and the limits with the WattCycle app. Close the app again, or the ESP32 can't connect.
+3. Keep `logger` at `level: DEBUG`, and copy these log lines after a connection:
+   - `Product model/fw`
+   - `Extended readings`
+   - `RX register 0x008C`, `0x008D`, `0x0032`, `0x0046` and `0x0001`
+4. Copy the `0x008C` and `0x008D` lines once more near full charge, with the highest cell above 3.45 V and current still flowing. That is when balancing should show.
+
+These lines contain no serial number. The `Product serial` line does, so leave that one out when you share a log.
+
+# Left out on purpose
+
+- Changing protection limits or balancing settings, factory reset, restart, calibration and passwords. A wrong value there can damage the battery.
+- Two time values in the health block (time until sleep, emergency time) and the heater, because their meaning is unclear.
+
+# Development
+
+`components/wattcycle_ble/wattcycle_protocol.cpp` holds the protocol and doesn't need ESPHome. Its tests run on a PC:
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Icomponents/wattcycle_ble tests/test_protocol.cpp components/wattcycle_ble/wattcycle_protocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
+```
+
+# Sources
+Protocol notes and recorded replies come from these projects:
+- [qume/wattcycle_ble](https://github.com/qume/wattcycle_ble)
+- [patman15/aiobmsble](https://github.com/patman15/aiobmsble)
+- [BreitiDE/ha_wattcycle_bms](https://github.com/BreitiDE/ha_wattcycle_bms)
+- [crstophr/bluepowmon](https://github.com/crstophr/bluepowmon)
+- [Hinoserm/esphome-tdt-bms](https://github.com/Hinoserm/esphome-tdt-bms), which reads the TDT-1001 over its RS232 port
+- [StephenVivash/Common](https://github.com/StephenVivash/Common)
