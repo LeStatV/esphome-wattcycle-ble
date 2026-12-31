@@ -1,5 +1,5 @@
 esphome:
-  name: WattCycle
+  name: wattcycle
   friendly_name: WattCycle
 
 esp32:

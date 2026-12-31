@@ -86,6 +86,8 @@ external_components:
   - source: github://LeStatV/esphome-wattcycle-ble
 ```
 
+ESPHome keeps a downloaded copy for a day. If an option from this README is reported as invalid, add `refresh: 0s` below `source` for one build.
+
 ## 2. Setup BLE connection
 
 ```yaml
