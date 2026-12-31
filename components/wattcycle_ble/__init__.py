@@ -61,6 +61,10 @@ CONF_DESIGN_CAPACITY = "design_ah"
 CONF_CYCLES = "cycles"
 CONF_CELL_VOLTAGES = "cells_v"
 CONF_CELL_SPREAD = "cell_spread_mv"
+CONF_MIN_CELL_VOLTAGE = "min_cell_v"
+CONF_MAX_CELL_VOLTAGE = "max_cell_v"
+CONF_MIN_CELL_NUMBER = "min_cell_number"
+CONF_MAX_CELL_NUMBER = "max_cell_number"
 CONF_CELL_TEMPERATURES = "cell_temps"
 CONF_MODEL_OR_FW = "model_or_fw"
 CONF_MANUFACTURER = "manufacturer"
@@ -219,6 +223,13 @@ ACTIVE_BALANCE_SETTINGS = {
     ),
 }
 
+CELL_VOLTAGE_SCHEMA = sensor.sensor_schema(
+    unit_of_measurement=UNIT_VOLT,
+    accuracy_decimals=3,
+    device_class=DEVICE_CLASS_VOLTAGE,
+    state_class=STATE_CLASS_MEASUREMENT,
+)
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(WattCycleBLE),
@@ -285,14 +296,12 @@ CONFIG_SCHEMA = cv.Schema(
             accuracy_decimals=0,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
-        cv.Optional(CONF_CELL_VOLTAGES): cv.ensure_list(
-            sensor.sensor_schema(
-                unit_of_measurement=UNIT_VOLT,
-                accuracy_decimals=3,
-                device_class=DEVICE_CLASS_VOLTAGE,
-                state_class=STATE_CLASS_MEASUREMENT,
-            )
-        ),
+        cv.Optional(CONF_MIN_CELL_VOLTAGE): CELL_VOLTAGE_SCHEMA,
+        cv.Optional(CONF_MAX_CELL_VOLTAGE): CELL_VOLTAGE_SCHEMA,
+        # No state class, because an average cell number means nothing.
+        cv.Optional(CONF_MIN_CELL_NUMBER): sensor.sensor_schema(accuracy_decimals=0),
+        cv.Optional(CONF_MAX_CELL_NUMBER): sensor.sensor_schema(accuracy_decimals=0),
+        cv.Optional(CONF_CELL_VOLTAGES): cv.ensure_list(CELL_VOLTAGE_SCHEMA),
         cv.Optional(CONF_CELL_TEMPERATURES): cv.ensure_list(
             sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
@@ -430,6 +439,16 @@ async def to_code(config):
     if CONF_CELL_SPREAD in config:
         sens = await sensor.new_sensor(config[CONF_CELL_SPREAD])
         cg.add(var.set_cell_spread_sensor(sens))
+
+    for key, setter in (
+        (CONF_MIN_CELL_VOLTAGE, "set_min_cell_voltage_sensor"),
+        (CONF_MAX_CELL_VOLTAGE, "set_max_cell_voltage_sensor"),
+        (CONF_MIN_CELL_NUMBER, "set_min_cell_number_sensor"),
+        (CONF_MAX_CELL_NUMBER, "set_max_cell_number_sensor"),
+    ):
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(getattr(var, setter)(sens))
 
     for conf in config.get(CONF_CELL_VOLTAGES, []):
         sens = await sensor.new_sensor(conf)

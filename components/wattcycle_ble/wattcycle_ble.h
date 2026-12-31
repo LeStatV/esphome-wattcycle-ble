@@ -164,6 +164,18 @@ public:
 	void set_cell_spread_sensor(sensor::Sensor *sensor) {
 		this->cell_spread_sensor_ = sensor;
 	}
+	void set_min_cell_voltage_sensor(sensor::Sensor *sensor) {
+		this->min_cell_voltage_sensor_ = sensor;
+	}
+	void set_max_cell_voltage_sensor(sensor::Sensor *sensor) {
+		this->max_cell_voltage_sensor_ = sensor;
+	}
+	void set_min_cell_number_sensor(sensor::Sensor *sensor) {
+		this->min_cell_number_sensor_ = sensor;
+	}
+	void set_max_cell_number_sensor(sensor::Sensor *sensor) {
+		this->max_cell_number_sensor_ = sensor;
+	}
 	void add_cell_voltage_sensor(sensor::Sensor *sensor) {
 		this->cell_voltage_sensors_.push_back(sensor);
 	}
@@ -284,6 +296,10 @@ protected:
 	sensor::Sensor *design_capacity_sensor_{nullptr};
 	sensor::Sensor *cycles_sensor_{nullptr};
 	sensor::Sensor *cell_spread_sensor_{nullptr};
+	sensor::Sensor *min_cell_voltage_sensor_{nullptr};
+	sensor::Sensor *max_cell_voltage_sensor_{nullptr};
+	sensor::Sensor *min_cell_number_sensor_{nullptr};
+	sensor::Sensor *max_cell_number_sensor_{nullptr};
 	std::vector<sensor::Sensor *> cell_voltage_sensors_;
 	std::vector<sensor::Sensor *> cell_temperature_sensors_;
 	text_sensor::TextSensor *model_or_fw_text_sensor_{nullptr};

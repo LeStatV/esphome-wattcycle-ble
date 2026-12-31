@@ -69,6 +69,14 @@ wattcycle_ble:
       name: "Rack PCB Temperature"
     cell_spread_mv:
       name: "Rack Cell Spread"
+    min_cell_v:
+      name: "Rack Min Cell Voltage"
+    max_cell_v:
+      name: "Rack Max Cell Voltage"
+    min_cell_number:
+      name: "Rack Min Cell Number"
+    max_cell_number:
+      name: "Rack Max Cell Number"
     cells_v:
       - name: "Rack Cell 01 Voltage"
       - name: "Rack Cell 02 Voltage"

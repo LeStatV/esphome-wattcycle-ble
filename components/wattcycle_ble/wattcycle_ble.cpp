@@ -167,6 +167,10 @@ void WattCycleBLE::dump_config() {
 	LOG_SENSOR("  ", "Design Capacity", this->design_capacity_sensor_);
 	LOG_SENSOR("  ", "Cycles", this->cycles_sensor_);
 	LOG_SENSOR("  ", "Cell Spread", this->cell_spread_sensor_);
+	LOG_SENSOR("  ", "Lowest Cell Voltage", this->min_cell_voltage_sensor_);
+	LOG_SENSOR("  ", "Highest Cell Voltage", this->max_cell_voltage_sensor_);
+	LOG_SENSOR("  ", "Lowest Cell Number", this->min_cell_number_sensor_);
+	LOG_SENSOR("  ", "Highest Cell Number", this->max_cell_number_sensor_);
 	ESP_LOGCONFIG(TAG, "  Cell voltage sensors: %zu", this->cell_voltage_sensors_.size());
 	ESP_LOGCONFIG(TAG, "  Cell temperature sensors: %zu", this->cell_temperature_sensors_.size());
 	LOG_TEXT_SENSOR("  ", "Model/Firmware", this->model_or_fw_text_sensor_);
@@ -716,9 +720,16 @@ void WattCycleBLE::handle_analog_(const Frame &frame) {
 	for (size_t i = 0; i < data.cell_temperatures.size() && i < this->cell_temperature_sensors_.size(); i++) {
 		publish(this->cell_temperature_sensors_[i], data.cell_temperatures[i]);
 	}
-	auto cells = std::minmax_element(data.cell_voltages.begin(), data.cell_voltages.end());
-	float spread = (*cells.second - *cells.first) * 1000.0f;
+	// Both give the first of several equal cells. minmax_element would give the last highest one.
+	const auto first = data.cell_voltages.begin();
+	const auto lowest = std::min_element(first, data.cell_voltages.end());
+	const auto highest = std::max_element(first, data.cell_voltages.end());
+	float spread = (*highest - *lowest) * 1000.0f;
 	publish(this->cell_spread_sensor_, spread);
+	publish(this->min_cell_voltage_sensor_, *lowest);
+	publish(this->max_cell_voltage_sensor_, *highest);
+	publish(this->min_cell_number_sensor_, lowest - first + 1);
+	publish(this->max_cell_number_sensor_, highest - first + 1);
 
 	publish(this->mos_temperature_sensor_, data.mos_temperature);
 	publish(this->pcb_temperature_sensor_, data.pcb_temperature);
@@ -737,7 +748,7 @@ void WattCycleBLE::handle_analog_(const Frame &frame) {
 	publish(this->balance_current_sensor_, data.balance_current);
 
 	ESP_LOGD(TAG, "%zu cells %.3f-%.3fV (%.0fmV apart), %zu cell temperatures, %.2fV, %.1fA, SOC %d%%",
-	         data.cell_voltages.size(), *cells.first, *cells.second, spread, data.cell_temperatures.size(),
+	         data.cell_voltages.size(), *lowest, *highest, spread, data.cell_temperatures.size(),
 	         data.voltage, data.current, data.soc.has_value() ? int(*data.soc) : -1);
 
 	if (!data.has_extension && this->extension_ == Extension::UNTESTED && this->wants_extension_()) {
@@ -922,7 +933,8 @@ void WattCycleBLE::clear_analog_() {
 	        {this->battery_voltage_sensor_, this->battery_current_sensor_, this->battery_power_sensor_,
 	         this->mos_temperature_sensor_, this->pcb_temperature_sensor_, this->soc_sensor_,
 	         this->remaining_capacity_sensor_, this->total_capacity_sensor_, this->design_capacity_sensor_,
-	         this->cycles_sensor_, this->cell_spread_sensor_, this->soh_sensor_, this->cumulative_capacity_sensor_,
+	         this->cycles_sensor_, this->cell_spread_sensor_, this->min_cell_voltage_sensor_,
+	         this->max_cell_voltage_sensor_, this->min_cell_number_sensor_, this->max_cell_number_sensor_, this->soh_sensor_, this->cumulative_capacity_sensor_,
 	         this->remaining_time_sensor_, this->protection_count_sensor_, this->balance_current_sensor_
 	        }) {
 		invalidate(sensor);

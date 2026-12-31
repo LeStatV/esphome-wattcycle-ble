@@ -23,6 +23,8 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 - `mos_temperature` MOS/BMS temperature
 - `pcb_temperature` PCB/BMS temperature
 - `cell_spread_mv` Max-min difference between cells, in mV
+- `min_cell_v`, `max_cell_v` Lowest and highest cell voltage, in V
+- `min_cell_number`, `max_cell_number` The cell that has it, counted from 1 like `cells_v`. If several cells are equal, it is the first of them
 - `cells_v` List of individual cell voltages, in V
 - `cell_temps` List of cell/probe temperatures, in °C
 
@@ -36,9 +38,9 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 
 **Active balancer settings** (these write to the battery, [read this first](#active-balancer-settings))
 - `active_balance_start_diff` Cell difference from which the active balancer starts, 5 to 50 mV
-- `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V. **Not tried on a battery yet**
-- `active_balance_current_limit` Current limit of the active balancer, 1.0 to 3.0 A. **Not tried on a battery yet**
-- `active_balance_mode` Active balancer `On` or `Off`. **Not tried on a battery yet**
+- `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V. **Not confirmed on a battery yet**
+- `active_balance_current_limit` Current limit of the active balancer, 1.0 to 3.0 A
+- `active_balance_mode` Active balancer `On` or `Off`
 
 **Status**
 - `battery_mode` `standby`, `charging` or `discharging`
@@ -202,9 +204,9 @@ They are not `balance_start_voltage` and `balance_start_diff_mv`. Those are the 
 | Setting | Range | Status |
 |---|---|---|
 | `active_balance_start_diff` | 5 to 50 mV, as on the battery's display | A 48 V pack with firmware `1001_10016SW11L0829` accepted 12 mV, and its owner says that it works |
-| `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | **Never tried over Bluetooth.** The register and the format come from WattCycle's app |
-| `active_balance_current_limit` | 1.0 to 3.0 A. 3 A is the balancer's rated current. The lower end is a cautious choice, not a known limit | **Never tried over Bluetooth, and the least certain one.** The app has the command, but its own presets never use it. The number format is the one that the battery uses for currents in its replies |
-| `active_balance_mode` | `On` sends 0, `Off` sends 8, the only two values that the app uses | **Never tried over Bluetooth.** The register and the values come from WattCycle's app |
+| `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | **Not confirmed over Bluetooth yet.** The register and the format come from WattCycle's app |
+| `active_balance_current_limit` | 1.0 to 3.0 A. 3 A is the balancer's rated current. The lower end is a cautious choice, not a known limit | The owner of the same pack tried it and says that it works. The app has the command, but its own presets never use it. The number format is the one that the battery uses for currents in its replies |
+| `active_balance_mode` | `On` sends 0, `Off` sends 8, the only two values that the app uses | The owner of the same pack tried it and says that it works. The register and the values come from WattCycle's app |
 
 - **The battery can't report these settings.** Each entity is unknown until the battery accepts a value from it, and then shows that last accepted value. It doesn't notice a change made on the display, and it is unknown again after the ESP32 restarts.
 - `active_balance_mode` is a select and not a switch, because a switch can't be unknown and would show "off". `restore_mode` is refused.
