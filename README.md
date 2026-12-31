@@ -4,7 +4,7 @@ WattCycle BLE BMS implementation for ESPHome.
 This is a fork of [frabnet/esphome-wattcycle-ble](https://github.com/frabnet/esphome-wattcycle-ble) by Frab, who wrote the component. It adds balancing, protections, configured limits, charge and discharge switches, and handling for more firmware versions. YAML written for the original keeps working.
 
 Tested with (original): ESPHome 2026.4.3, ESP32 WT32-ETH01, WattCycle 12V 100Ah Deep Cycle Trolling Motor Battery.\
-Tested with (this fork): ESPHome 2026.12.2, SMLIGHT SLZB-MR4U, WattCycle 48V 100Ah rack battery with a TDT 1001 BMS (firmware `1001_10016SW11L0829`). Live readings, status and limits come through. Balancing shows per cell, but this battery sends no balancing current. See [What is confirmed](#what-is-confirmed).
+Tested with (this fork): ESPHome 2026.12.2, SMLIGHT SLZB-MR4U, WattCycle 48V 100Ah rack battery with a TDT 1001 BMS (firmware `1001_10016SW11L0829`). Live readings, status and limits come through. Balancing shows per cell, and the [active balancer settings](#active-balancer-settings) work, but this battery sends no balancing current. See [What is confirmed](#what-is-confirmed).
 
 It should work with WattCycle Bluetooth batteries that have a TDT BMS (Bluetooth service `FFF0`). WattCycle also sells packs with JBD and JK boards, and those speak another protocol.
 
@@ -38,7 +38,7 @@ Supports multiple batteries. Every entity is optional, and a reading that your b
 
 **Active balancer settings** (these write to the battery, [read this first](#active-balancer-settings))
 - `active_balance_start_diff` Cell difference from which the active balancer starts, 5 to 50 mV
-- `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V. **Not confirmed on a battery yet**
+- `active_balance_stop_voltage` Cell voltage below which the active balancer stops, 2.00 to 3.45 V
 - `active_balance_current_limit` Current limit of the active balancer, 1.0 to 3.0 A
 - `active_balance_mode` Active balancer `On` or `Off`
 
@@ -119,7 +119,7 @@ wattcycle_ble:
     battery_power:
       name: "BATT1 Power"
 ```
-`demo.yaml` shows two 12 V batteries. `demo-48v.yaml` shows every reading for a 16-cell rack battery.
+`demo.yaml` shows two 12 V batteries. `demo-48v.yaml` shows every reading for a 16-cell rack battery, and the settings of its active balancer.
 
 ## Options
 
@@ -175,18 +175,14 @@ Findings from one 48 V 100 Ah rack pack with a TDT-1001 BMS, firmware `1001_1001
 - **A separate setting:** the display had "Opening Voltage Difference On" at 10 mV while `balance_start_diff_mv` read 19 mV. So `balance_start_diff_mv` doesn't show what the active balancer uses.
 - **Not readable:** the app has write commands for the balancer's mode, start difference, stop voltage and current (registers 509 to 512). The battery refuses to read these four, and also 500, with error code 2. The app reads their present values from a longer register 50 reply. This battery's has 43 bytes and stops before them.
 - **Not in the other settings either:** changing the difference and the current on the display changed none of the settings replies that this component knows (registers 1, 30, 50 and 70). The 3.0 A at the end of register 50 is therefore not the display's "Current Setting", although that also read 3.0 A before.
-- **What the app does:** WattCycle's Android app 26.1.0 writes the start difference to register 510 and the stop voltage to 511, both as volts x 1000 in two bytes. It offers a page for the stop voltage only when the firmware starts with `1001` and the battery reports protocol version 4. This battery's replies carry version 0, and it still accepts the start difference.
+- **What the app does:** WattCycle's Android app 26.1.0 writes the start difference to register 510 and the stop voltage to 511, both as volts x 1000 in two bytes. It offers a page for the stop voltage only when the firmware starts with `1001` and the battery reports protocol version 4. This battery's replies carry version 0, and it still takes these commands.
 - **Nothing around the live readings:** registers 142 to 145 and 147 to 149 are refused with error code 2, so they don't hold the balancing current either.
 
 # Active balancer settings
 
-These four change settings of the active balancer, and exist only if you add them:
+These four change settings of the active balancer, and exist only if you add them, as `demo-48v.yaml` does:
 
 ```yaml
-external_components:
-  - source: github://LeStatV/esphome-wattcycle-ble@active-balancer
-    refresh: 0s
-
 wattcycle_ble:
   - ble_client_id: wattcycle_ble_client_batt1
     active_balance_start_diff:
@@ -204,7 +200,7 @@ They are not `balance_start_voltage` and `balance_start_diff_mv`. Those are the 
 | Setting | Range | Status |
 |---|---|---|
 | `active_balance_start_diff` | 5 to 50 mV, as on the battery's display | A 48 V pack with firmware `1001_10016SW11L0829` accepted 12 mV, and its owner says that it works |
-| `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | **Not confirmed over Bluetooth yet.** The register and the format come from WattCycle's app |
+| `active_balance_stop_voltage` | 2.00 V, the factory value that an owner reported, to 3.45 V, the highest value that an owner of the same firmware is known to use | The owner of the same pack tried it and says that it works. The register and the format come from WattCycle's app |
 | `active_balance_current_limit` | 1.0 to 3.0 A. 3 A is the balancer's rated current. The lower end is a cautious choice, not a known limit | The owner of the same pack tried it and says that it works. The app has the command, but its own presets never use it. The number format is the one that the battery uses for currents in its replies |
 | `active_balance_mode` | `On` sends 0, `Off` sends 8, the only two values that the app uses | The owner of the same pack tried it and says that it works. The register and the values come from WattCycle's app |
 

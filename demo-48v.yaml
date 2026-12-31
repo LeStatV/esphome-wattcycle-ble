@@ -1,4 +1,4 @@
-# Every reading, for a 48 V rack battery with 16 cells and 6 temperature sensors.
+# Every reading and the active balancer settings, for a 48 V rack battery with 16 cells and 6 temperature sensors.
 # Remove what you don't need. For the README's first test, keep it as it is.
 esphome:
   name: wattcycle-rack
@@ -107,6 +107,7 @@ wattcycle_ble:
       name: "Rack Balancing Cells"
     balance_current:
       name: "Rack Balance Current"
+    # These two belong to passive balancing, and are only read
     balance_start_voltage:
       name: "Rack Balance Start Voltage"
     balance_start_diff_mv:
@@ -213,15 +214,17 @@ wattcycle_ble:
     hardware_version:
       name: "Rack Hardware Version"
 
-    # These change settings of the active balancer. Read "Active balancer settings" in the README first.
-    # active_balance_start_diff:
-    #   name: "Rack Active Balancer Start Difference"
-    # active_balance_stop_voltage:
-    #   name: "Rack Active Balancer Stop Voltage"
-    # active_balance_current_limit:
-    #   name: "Rack Active Balancer Current Limit"
-    # active_balance_mode:
-    #   name: "Rack Active Balancer"
+    # Settings of the active balancer, for packs that have one. They write to the battery, but only
+    # when you change them. They stay unknown until then, because the battery can't report them.
+    # Read "Active balancer settings" in the README first, or leave them out.
+    active_balance_mode:
+      name: "Rack Active Balancer"
+    active_balance_start_diff:
+      name: "Rack Active Balancer Start Difference"
+    active_balance_stop_voltage:
+      name: "Rack Active Balancer Stop Voltage"
+    active_balance_current_limit:
+      name: "Rack Active Balancer Current Limit"
 
     # These switch the battery itself. Turning discharge off cuts the power to
     # everything it feeds, and this ESP32 too if it runs from the battery.
